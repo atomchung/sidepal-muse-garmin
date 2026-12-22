@@ -1,0 +1,85 @@
+// Identical FR570 cases for both watch faces. No HTTP requests or live storage.
+import Toybox.Test;
+import Toybox.Time;
+function setupDelivery(){
+    saveKey("watch","local");saveKey("events",[]);dropKey("replyTiming");
+    dropKey("inbox");dropKey("next");dropKey("open");dropKey("closedId");dropKey("lastText");
+    dropKey("greetAt");dropKey("replyReceipt");
+}
+(:test) function answerDuringFetch(logger){
+    setupDelivery();
+    var a=new Sync();a.pump();
+    Test.assert(a.op.equals("get"));
+    queueChoice("tap",0);
+    var tapped=readKey("events")[0][3];
+    a.received(200,{"interaction"=>{"id"=>"tap","expiresAt"=>Time.now().value()+100}});
+    Test.assert(a.op.equals("choice") && a.sent[2].size()==1 && readKey("inbox")==null);
+    a.received(200,{"id"=>"tap","choiceIndex"=>0,"answeredAt"=>tapped+2});
+    var t=readKey("replyTiming");
+    return t[0]==tapped && t[1]==tapped+2 && t[3]==200 && readKey("events").size()==0;
+}
+(:test) function answerAfterViewFailure(logger){
+    setupDelivery();queueEvent("tap","view",{"viewId"=>"v","state"=>"shown"});
+    var a=new Sync();a.pump();queueChoice("tap",1);a.received(503,null);
+    Test.assert(a.op.equals("choice") && a.sent[2]["choiceIndex"]==1);
+    a.received(503,null);
+    Test.assert(readKey("events").size()==2 && readKey("replyTiming")==null);
+    var b=new Sync();b.pump();b.received(200,{"id"=>"tap","choiceIndex"=>1,"answeredAt"=>123});
+    // The answer is in. The display is reported next.
+    Test.assert(readKey("events").size()==1 && readKey("replyTiming")[1]==123 && b.op.equals("view"));
+    b.received(200,{"id"=>"tap"});
+    return readKey("events").size()==0;
+}
+(:test) function answerAtLimit(logger){
+    setupDelivery();var a=new Sync();a.pump();a.ran=5;
+    queueChoice("tap",1);a.received(200,{"interaction"=>{"id"=>"tap","expiresAt"=>Time.now().value()+100}});
+    Test.assert(a.ran==5 && readKey("inbox")==null && readKey("events").size()==1);
+    var b=new Sync();b.pump();b.received(410,null);
+    return readKey("replyTiming")[1]==null && readKey("replyTiming")[3]==410;
+}
+function arrive(id,choices){
+    var item={"id"=>id,"expiresAt"=>Time.now().value()+900,"durationSec"=>8,"text"=>"Text "+id,"expression"=>"smile","action"=>"idle"};
+    if(choices){item["choices"]=["A","B"];}
+    var a=new Sync();a.pump();
+    while(!a.op.equals("get")){a.received(200,{"id"=>a.sent[0],"expiresAt"=>Time.now().value()+900,"choiceIndex"=>a.sent[2]["choiceIndex"],"answeredAt"=>9});}
+    a.received(200,{"interaction"=>item});
+}
+// A newer message replaces the one before, but never while the wearer reads or answers it.
+(:test) function newerMessage(logger){
+    setupDelivery();
+    arrive("one",true);saveKey("count",2);arrive("two",true);
+    Test.assert(readKey("inbox")["id"].equals("two") && readKey("count")==0);
+    var v=new WristFace();v.showInbox(false);v.shown=true;v.markShown();
+    arrive("three",false);
+    Test.assert(readKey("inbox")["id"].equals("two") && readKey("next")["id"].equals("three") && v.currentQuestion());
+    // A tap on the question on screen still goes out. The new message waits for the next raise.
+    Test.assert(v.choose(1) && readKey("inbox")==null);
+    var a=new Sync();a.pump();
+    Test.assert(a.op.equals("choice") && a.sent[0].equals("two"));
+    v.clearCue();v.showInbox(false);
+    Test.assert(v.cue==null);
+    takeNext();v.showInbox(false);v.shown=true;
+    Test.assert(v.cue["id"].equals("three") && readKey("next")==null);v.markShown();
+    arrive("four",true);takeNext();
+    Test.assert(readKey("inbox")["id"].equals("three"));
+    v.closeRemote();takeNext();
+    Test.assert(readKey("inbox")["id"].equals("four") && readKey("count")==0);
+    // One that waited gives way to a newer one.
+    saveKey("next",{"id"=>"old","expiresAt"=>Time.now().value()+900});arrive("five",true);takeNext();
+    Test.assert(readKey("inbox")["id"].equals("five"));
+    // One put away unread keeps its place until something newer comes.
+    v.showInbox(false);v.shown=true;v.markShown();v.closeRemote();
+    return readKey("inbox")["id"].equals("five") && readKey("count")==1;
+}
+(:test) function firstDisplayAfterAnswer(logger){
+    setupDelivery();
+    for(var i=0;i<2;i++){
+        queueEvent("q","view",{"viewId"=>"v"+i,"state"=>"shown"});queueEvent("q","view",{"viewId"=>"v"+i,"state"=>"hidden"});
+    }
+    queueEvent("other","view",{"viewId"=>"w","state"=>"shown"});queueChoice("q",0);
+    var a=new Sync();a.pump();a.received(200,{"id"=>"q","choiceIndex"=>0,"answeredAt"=>9});
+    var left=readKey("events");
+    Test.assert(left.size()==2 && a.op.equals("view") && a.sent[2]["viewId"].equals("v0") && a.sent[3]!=null);
+    a.received(410,null);
+    return a.sent[0].equals("other");
+}
