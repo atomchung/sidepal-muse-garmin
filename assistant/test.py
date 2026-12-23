@@ -5,6 +5,7 @@ Wink is the face the tool comes with, Jolly is added by address with a credentia
 third is a new face that the tool has never heard of: assistant/sample_face.py writes one, or give your own.
 """
 from contextlib import suppress
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -58,14 +59,14 @@ class Bench:
         listing = folder/'others.json'
         for root in roots:
             listing.write_text('{}')
-            worker = (Path(root)/'worker.mjs').exists()  # The Cloudflare folder of a face, or the face with its Python relay.
+            worker = (Path(root)/'worker.mjs').exists()  # The folder of a Worker, or a face with its Python relay.
             relay = sp.Popen(['node', '--no-warnings', str(Path(__file__).with_name('worker.mjs')), str(root)] if worker else
                              [sys.executable, '-B', '-c', SERVER, str(Path(root)/'backend'), str(listing)],
                              stdin=sp.PIPE, stdout=sp.PIPE, text=True)
             url, key, _ = relay.stdout.readline().split()
             with urlopen(url+'/face.json') as answer:
                 about = json.load(answer)
-            face = about.get('face') or dict(target='Jolly')
+            face = about['face']
             name = face['target'].lower()
             self.relays[name], self.url[name], self.key[name] = relay, url, key
             self.new = dict(face, name=name, label=face.get('label', face['target']))
@@ -74,7 +75,7 @@ class Bench:
         self.beside = {}
         if self.url[self.new['name']].count('/') > 2:
             with urlopen(self.url[self.new['name']].rpartition('/')[0]+'/faces.json') as answer:
-                self.beside = {n: row['label'] for n, row in json.load(answer).items() if n != self.new['name']}
+                self.beside = {n: row['label'] for n, row in json.load(answer).items() if n not in self.relays}
         listing.write_text(json.dumps({self.new['name']: dict(label=self.new['label'], url=self.url[self.new['name']])}))
         self.file = folder/'WristTools.py'
 
@@ -109,17 +110,13 @@ class Bench:
         events = self.wake()
         assert self.tool('faces')['active'] == name, events
         turn = self.tool('turn')
-        if turn['why'] in ('mood_due', 'scene_due'):
+        if turn['why'] == 'mood_due':
             assert name+':'+turn['why'] in events, events
-            scene = 'scene' in turn['options']
-            plan = dict(requestId='first-'+name, action=turn['options']['scene' if scene else 'mood']['json']['action'].split(': ')[1].split(', ')[0].strip('<>'))
-            if not scene:
-                plan['duration'] = 14400
-                if self.tool('catalog')['independentExpression']:
-                    plan['expression'] = 'sleepy'
-            cid = self.send('act', plan)
-            if scene:
-                self.watch(name, 'seen', cid)
+            action = turn['options']['mood']['json']['action'].split(': ')[1].split(', ')[0].strip('<>')
+            plan = dict(requestId='first-'+name, action=action, duration=14400)
+            if self.tool('catalog')['independentExpression']:
+                plan['expression'] = 'sleepy'
+            self.send('act', plan)
             turn = self.tool('turn')
         if turn['why'] in ('message_due', 'reply_due'):
             self.said.append('嗨 {} {}'.format(name, len(self.said)))
@@ -149,6 +146,10 @@ def check(b):
     unpaired = b.tool('turn', fail=True)
     assert unpaired['error'] == 'not_paired' and 'pair <face>' in unpaired['next'] and b.tool('hook') is None
     assert b.tool('preview say', dict(requestId='offline', text='嗨'))['sent'] is False
+    # Any chat can note what happened, even before a face is paired.
+    assert b.tool('note', dict(text=' 剛跑完\n五公里 ')) == dict(noted='剛跑完 五公里')
+    for wrong in (dict(text=' '), dict(text='長'*81), dict(text='好', at=1), dict(text=3), []):
+        assert b.tool('note', wrong, fail=True)['error'] == 'invalid_input', wrong
     # The credentials of the two faces from before this tool. The second one only needs its address.
     for name, folder in (('wink', 'pacepal-wink'), ('jolly', 'muse-wrist')):
         key = b.home/'.config'/folder/'agent'
@@ -167,8 +168,6 @@ def check(b):
     assert not any(':on-' in e for e in events), 'The first face is no change'
     b.put_on('jolly')
     assert json.loads((b.home/'.config/muse-wrist/settings.json').read_text()) == settings, 'Quiet hours are shared'
-    b.said.append('嗨，換我了')
-    b.watch('jolly', 'seen', b.send('say', dict(requestId='scene-face', text=b.said[-1])))
     print('automatic switching PASS')
 
     # A face the tool has never heard of: one command with the digits, then the watch does the rest.
@@ -184,6 +183,19 @@ def check(b):
     assert len(b.said) == 3 and all(line in told for line in b.said), ('One history across faces', b.said, told)
     assert b.tool('faces')['available'] == b.beside and b.tool('pair unknown', fail=True)['error'] == 'invalid_input'
     print('new face PASS')
+
+    # What was noted in another chat reaches the next turn on whichever face is worn. Older days do not.
+    noon = datetime.now(timezone(offset(settings['timezone']))).replace(hour=12, minute=0, second=0, microsecond=0)
+    file = b.home/'.config/wrist-assistant/facts.jsonl'
+    assert any(line.endswith(' 剛跑完 五公里') for line in turn['today']), turn['today']
+    rows = [(noon-timedelta(days=1), '昨天中午練完'), (noon-timedelta(hours=14), '昨晚說要早睡'), (noon-timedelta(hours=11), '今天凌晨醒來')]
+    file.write_text(''.join(json.dumps(dict(at=int(at.timestamp()), text=text))+'\n' for at, text in rows))
+    assert b.tool('turn')['today'] == ['yesterday 22:00 昨晚說要早睡', '01:00 今天凌晨醒來'], b.tool('turn')['today']
+    for i in range(15):
+        b.tool('note', dict(text='第{}件'.format(i)))
+    told = b.tool('turn')['today']
+    assert len(told) == 12 and told[-1].endswith('第14件') and told[0].endswith('第3件'), told
+    print('facts from other chats PASS')
 
     names = list(b.relays)
     for a, z in zip(names, names[1:]+names[:1]):
@@ -244,11 +256,49 @@ def check(b):
     assert added['paired'] is False and 'pair jolly' in added['next']
     for key in keys.values():
         key.write_text('x'*43)
-    assert b.tool('turn', fail=True)['error'] == 'unauthorized' and b.tool('hook') is None
+    assert b.tool('turn', fail=True)['error'] == 'unauthorized'
+    assert b.tool('hook')['wake'] == sorted(name+':pairing_expired' for name in keys) and b.tool('hook') is None
     for name, key in keys.items():
         key.write_text(good[name])
     assert b.tool('turn')['expired'] == []
     print('expired pairing PASS')
+
+    # An expired pairing is reported once, and again only after it has worked in between.
+    def news():
+        return [e for e in (b.tool('hook') or dict(wake=[]))['wake'] if 'pairing_expired' in e or 'unreachable' in e]
+    news()
+    for _ in range(2):
+        for key in keys.values():
+            key.write_text('x'*43)
+        assert news() == sorted(name+':pairing_expired' for name in keys) and b.tool('hook') is None
+        for name, key in keys.items():
+            key.write_text(good[name])
+        assert news() == []
+    # One expired face beside one that works: both are handled in the same wake.
+    b.put_on('wink')
+    (b.home/'.config/pacepal-wink/looked').write_text('0')
+    keys['jolly'].write_text('x'*43)
+    mixed = b.tool('hook')
+    assert {'jolly:pairing_expired', 'wink:check_due'} <= set(mixed['wake'])
+    assert 'new pairing code' in mixed['next'] and mixed['next'].endswith('Run turn and follow its steps.')
+    keys['jolly'].write_text(good['jolly'])
+    b.tool('turn')  # Muse looked, so the check is no longer due.
+    assert news() == []
+    print('expired pairing alert PASS')
+
+    # A watch that has not fetched for a while wakes nobody. Its next visit does.
+    state = b.home/'.config/wrist-assistant/active.json'
+    b.put_on('wink')
+    looked = b.home/'.config/pacepal-wink/looked'
+    looked.write_text('0')
+    assert 'wink:check_due' in b.wake()
+    source = b.file.read_text()
+    b.file.write_text(source.replace('AWAY = 2700 ', 'AWAY = -60 '))
+    looked.write_text('0')
+    assert b.tool('hook') is None
+    b.file.write_text(source)
+    assert 'wink:check_due' in b.wake()
+    print('watch away PASS')
 
     # Quiet hours: nobody is asked and nobody is woken.
     b.watch('jolly')
@@ -260,11 +310,24 @@ def check(b):
     b.relays['wink'].stdin.close()
     b.relays['wink'].wait(timeout=10)
     down = b.tool('observe')
+    # Other relays answer, so this is no outage. With every relay down the user hears about it once, after a while.
+    b.tool('hook')
+    assert 'down' not in json.loads(state.read_text()) or json.loads(state.read_text())['down'] is None
     assert down['unavailable'] == ['wink'] and down['active'] == 'wink' and down['next'] == 'wait', down
     b.watch('jolly')
     seen = b.tool('turn')
     assert seen['active'] == 'jolly' and seen['next'] != 'wait', 'The user changed to a face whose relay works'
+    for relay in b.relays.values():
+        relay.stdin.close()
+        relay.wait(timeout=10)
+    assert news() == [] and json.loads(state.read_text())['down']
+    state.write_text(json.dumps(dict(json.loads(state.read_text()), down=1)))
+    assert news() == ['relay:unreachable'] and b.tool('hook') is None
     print('quiet and offline PASS')
+
+
+def offset(name):
+    return timedelta(hours=int(name[0]+name[1:3]))
 
 
 def quiet_far_from_now():

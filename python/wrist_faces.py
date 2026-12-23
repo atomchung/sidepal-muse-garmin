@@ -16,12 +16,22 @@ FETCH_LIMIT = 1 << 17
 REFRESH = 86400  # What a face can show is read again from its relay once a day.
 HOLD_ACTIVE = 900  # A face that was named by use or pair has this long to make its first visit.
 JUST_CHANGED = 900
+AWAY = 2700        # A watch that has not fetched for this long is off, so nothing new is made for it.
+DOWN = 1800        # The user hears about relays that have not answered for this long.
+FACT_LENGTH = 80   # Every turn carries the facts, so each is one short line.
+FACTS_SHOWN = 12
+FACTS_KEPT = 200
+EVENING = 18       # Facts from yesterday count from this hour, so the first turn of a day knows how the last one ended.
 FACE_HINTS = {
     'No face is paired here': 'Ask the user for the six digits on the watch and which face shows them, then run pair <face>.',
     'Unknown face': 'Run faces for the names. A face that is not listed needs its relay address: run add <https address> first.',
     'This face already has another address': 'Tell the user. Only when they confirm that its relay moved, delete its file under ~/.config/wrist-assistant/faces.',
     'Read this watch face first': 'Run turn and write for the face it names. The user may have changed it.',
     'Handle the results in inbox first': 'Run ack <id> for each result, then run turn again.'}
+
+
+EXPIRED = 'Tell the user once, in the chat, that the face named before :pairing_expired needs a new pairing code. Run pair when they give it.'
+UNREACHABLE = 'Tell the user once, in the chat, that the watch service has not answered for a while. The pairing is kept; nothing to do.'
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -82,23 +92,17 @@ def face_client(entry):
     client = SimpleNamespace(BASE=entry['url']+'/v1/muse', HOME=HOME, KEY=KEY, REF=ref, call=call, main=main)
     if entry.get('face'):
         client.FACE = entry['face']
-    if entry.get('activities'):
-        client.CATALOG = dict(activities=entry['activities'])
     return client
 
 
 def check_entry(entry):
-    """Refuse an answer from a relay that does not describe a face. Returns only the known fields."""
+    """Refuse an answer from a relay that does not describe a face. Returns only the known fields, so a relay
+    that describes more than this tool knows still works."""
     require(isinstance(entry, dict) and isinstance(entry.get('ref'), str), 'This relay does not describe a face')
-    known = {k: entry.get(k) for k in ('url', 'ref', 'face', 'activities', 'at') if entry.get(k)}
-    face = face_of(SimpleNamespace(REF=entry['ref'], **({'FACE': entry['face']} if entry.get('face') else {})))
-    if not face['moods']:
-        rows = entry.get('activities')
-        require(isinstance(rows, list) and rows and all(
-            isinstance(row, dict) and set(row) >= {'action', 'name', 'expression'} and isinstance(row['action'], str)
-            and NAME.fullmatch(row['action']) and isinstance(row['name'], str) and row['expression'] in EXPRESSIONS
-            for row in rows), 'This relay does not describe a face')
-        known['activities'] = [{k: row[k] for k in ('action', 'name', 'expression')} for row in rows]
+    known = {k: entry.get(k) for k in ('url', 'ref', 'face', 'at') if entry.get(k)}
+    if isinstance(known.get('face'), dict):
+        known['face'] = {k: v for k, v in known['face'].items() if k in FACE_KEYS}
+    face_of(SimpleNamespace(REF=entry['ref'], **({'FACE': known['face']} if known.get('face') else {})))
     return known
 
 
@@ -162,6 +166,37 @@ def directory():
     for root in sorted({shared(row['url']) for row in [*entries().values(), *found.values()]}-{None}):
         found = {**{name: row for name, row in listed(root).items() if shared(row['url']) == root}, **found}
     return found
+
+
+def facts():
+    """What Muse noted in any chat, oldest first."""
+    try:
+        rows = [json.loads(line) for line in (ROOT/'facts.jsonl').read_text().splitlines()]
+        return [row for row in rows if type(row.get('at')) is int and isinstance(row.get('text'), str)]
+    except (OSError, ValueError, AttributeError):
+        return []
+
+
+def add_fact(fields):
+    """Keep one thing that happened, so that the turn on the watch knows what was said in another chat."""
+    text = ' '.join(fields['text'].split()) if isinstance(fields, dict) and isinstance(fields.get('text'), str) else ''
+    require(text and set(fields) == {'text'} and len(text) <= FACT_LENGTH, 'note takes {"text": "..."} of up to '+str(FACT_LENGTH)+' characters')
+    rows = [*facts(), dict(at=int(time.time()), text=text)][-FACTS_KEPT:]
+    write_file(ROOT/'facts.jsonl', ''.join(json.dumps(row, ensure_ascii=False)+'\n' for row in rows))
+    return dict(noted=text)
+
+
+def current_facts(where, now=None):
+    """The latest facts from today and from yesterday evening, each with its time."""
+    from datetime import datetime, timedelta
+    now = datetime.fromtimestamp(time.time() if now is None else now, where)
+    since = (now-timedelta(days=1)).replace(hour=EVENING, minute=0, second=0, microsecond=0).timestamp()
+    lines = []
+    for row in facts():
+        at = datetime.fromtimestamp(row['at'], where)
+        if since <= row['at'] <= now.timestamp():  # Seconds, because a local time can come twice.
+            lines.append(('' if at.date() == now.date() else 'yesterday ')+at.strftime('%H:%M ')+row['text'])
+    return lines[-FACTS_SHOWN:]
 
 
 def refresh(name, entry):
@@ -279,10 +314,30 @@ class Faces:
             current.update(next='wait', why='face_unavailable')
             if op == 'turn':
                 current['steps'] = ['The face on the wrist did not answer. Do not write this turn.']
+        if op == 'turn' and current['next'] != 'wait':  # Nothing is written while waiting, so nothing is spent on it.
+            kit = self.kits[self.active]
+            current['today'] = current_facts(kit.zone(kit.load_settings().get('timezone', '+00:00')))
         if op == 'turn' and current['faceChanged']:
             current['steps'] = ['The user has just changed the watch face from {from} to {to}. You are the same on both; go on from there.'.format(
                 **current['faceChanged'])]+current['steps']
         return current
+
+    def worn(self):
+        """Whether the watch fetched lately. One that never did has as long, counted from its pairing."""
+        seen = (self.state.get('seen') or {}).get(self.active) or self.state.get('since', 0)
+        return time.time()-seen < AWAY
+
+    def unreachable(self):
+        """Whether no relay has answered for DOWN seconds. A refused pairing is an answer."""
+        since, now = self.state.get('down'), int(time.time())
+        if any(name not in self.missing for name in self.paired):
+            if since is not None:
+                self.remember(down=None)
+            return False
+        if since is None:
+            self.remember(down=now)
+            return False
+        return now-since >= DOWN
 
     def hook(self):
         """One line per new event, nothing otherwise, so the hook wakes Muse only for news."""
@@ -295,16 +350,30 @@ class Faces:
         try:
             self.look()
         except HTTPError:
-            return None  # Every pairing has expired. turn says so.
-        events = [name+':'+key for name, rows in self.rows.items() if name != self.active for key in kit.answered(rows)]
+            pass  # Every pairing has expired. The events below say so.
+        # Each is reported once until the pairing works again, or nobody would learn why the watch went silent.
+        events = [name+':pairing_expired' for name in self.expired]
+        if self.unreachable():
+            events.append('relay:unreachable')
+        if len(self.expired) == len(self.paired):
+            return self.signal(events)
+        events += [name+':'+key for name, rows in self.rows.items() if name != self.active for key in kit.answered(rows)]
         try:
-            events += [self.active+':'+key for key in self.kits[self.active].hook_events()]
+            events += [self.active+':'+key for key in self.kits[self.active].hook_events(self.worn())]
         except OFFLINE:
             self.missing.append(self.active)  # The next minute tries again.
         if self.changed():
             events.append(self.active+':on-'+str(self.state['since']))
-        fresh = kit.fresh_events(ROOT/'hook-signalled.json', sorted(events), self.missing)
-        return dict(wake=fresh, next='Run turn and follow its steps.') if fresh else None
+        return self.signal(events)
+
+    def signal(self, events):
+        """The events not signalled before, with what to do about each kind."""
+        fresh = self.kits[self.paired[0]].fresh_events(ROOT/'hook-signalled.json', sorted(events), self.missing)
+        steps = [text for ending, text in ((':pairing_expired', EXPIRED), ('relay:unreachable', UNREACHABLE))
+                 if any(event.endswith(ending) for event in fresh)]
+        if any(not event.endswith((':pairing_expired', 'relay:unreachable')) for event in fresh):
+            steps.append('Run turn and follow its steps.')
+        return dict(wake=fresh, next=' '.join(steps)) if fresh else None
 
     def pair(self, name):
         if name not in self.entries:
@@ -333,8 +402,10 @@ class Faces:
 
 
 def route(args):
-    require(args, 'Expected turn, hook, faces, pair, catalog, preview, history, skip, settings or a message')
+    require(args, 'Expected turn, hook, faces, pair, catalog, preview, history, note, skip, settings or a message')
     op, *rest = args
+    if op == 'note' and not rest:  # Works before any face is paired.
+        return add_fact(json.load(sys.stdin))
     faces = Faces()
     if op == 'faces' and not rest:
         return faces.listed()
@@ -391,6 +462,7 @@ def route(args):
         kit.build(op, fields)
     faces.look()
     require(faces.state.get('read') == faces.active, 'Read this watch face first')
+    kit = faces.kits[faces.active]  # The visit just read may have changed the face.
     seen = faces.collect()
     require(not seen['inbox'], 'Handle the results in inbox first')
     require(op == 'skip' or seen['next'] in ('ready', 'perform', 'speak'), 'Run turn again before sending ('+str(seen.get('why'))+')')

@@ -14,13 +14,13 @@ Let Meta Muse live on your Garmin watch face: it acts, talks and asks you things
 ## 開始
 
 1. 把手錶的錶面換成 Sidepal。
-2. 把這段貼給 Muse：
+2. 在手機的 Connect IQ App 進入「我的裝置」>「錶面」> Sidepal for Muse >「設定」，複製第 1 欄貼給 Muse。內容就是這段，錶面設成哪種語言就是哪種語言：
 
 ```text
 請用 Git 下載 Sidepal，照裡面的 SKILL.md 和我的 Garmin 手錶配對，並設定排程，讓你能在手錶上跟我說話。需要手錶上的六位數字時再問我。 https://github.com/atomchung/sidepal-muse-garmin
 ```
 
-3. 在手錶上長按金魚的泡泡，選「好啊」，把六位數字告訴 Muse。
+3. Muse 問六位數字時，在手錶上長按金魚的泡泡。第一次先選「好啊」，再長按步驟卡片，數字就會出現，10 分鐘內有效。把數字告訴 Muse，手機放在手錶附近。
 
 Muse 第一次連 GitHub 和 Sidepal 的中轉服務時會各問一次，選「這個網站一律允許」。訊息經過中轉服務傳到手錶，錶面不會把心率、步數等健康資料傳給 Muse。
 
@@ -33,7 +33,7 @@ Muse 第一次連 GitHub 和 Sidepal 的中轉服務時會各問一次，選「�
 | `python/` | `wrist_core.py` 決策規則、`wrist_tools.py` 單款錶面的指令、`wrist_faces.py` 多款錶面與自動切換、`wrist_pack.py` 打包成單檔、測試 |
 | `watch/` | `WristController.mc`、`WristInteraction.mc`、`Sync.mc`、`tests/Delivery.mc` |
 | `tools/check-controller.cjs` | 在 Garmin 執行環境外測控制器 |
-| `relay/` | 社群版錶面共用的 Cloudflare Worker 中轉、加入錶面的 `build.py`、與 Python 中轉逐一比對並確認各款不互通的 `test.py` |
+| `relay/` | 新錶面共用的 Cloudflare Worker 中轉、產生設定的 `build.py`、與 Python 中轉逐一比對的 `test.py` |
 | `assistant/` | 三款錶面一起的往返測試與範例錶面 |
 | `docs/` | 接入新錶面（`new-face.md`）、角色表情規範（`expression-spec.md`）、工具指令（`tools.md`）、整合說明（`integration.md`） |
 

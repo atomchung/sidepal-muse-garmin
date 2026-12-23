@@ -32,18 +32,18 @@ LOOKS = dict(
 LOOK_HOURS = ((6, 'day'), (14, 'vinyl'), (18, 'pool'), (21, 'night'))
 # A watch reports its level with every sync. Raise it, here and in Sync.mc, when a face learns a name.
 LEVEL = 1
-SINCE = dict(dash=1, nuzzle=1, feed=1, day=1, night=1, pool=1, vinyl=1, more=1, hold=1, button=1)
+SINCE = dict(dash=1, nuzzle=1, feed=1, day=1, night=1, pool=1, vinyl=1, more=1, hold=1)
 
 
 REACTIONS = ('greet', 'tease', 'celebrate', 'relax', 'leave')
 COMMON_LIMITS = dict(text=20, choice=3, count=2)  # What every face has room for.
 
 # One face, as plain data. A new face puts its own in the client module as FACE; see docs/new-face.md.
-# moods: the watch holds a lasting mood and a newer message replaces the open one.
+# moods is always True: the watch holds a lasting mood and a newer message replaces the open one.
 WINK = dict(
     target='Wink', ref='wink-main', label='金魚', moods=True, device='fr57047mm',
     text=24, choice=5, textWidthPx=300, choiceWidthPx=88,  # Tool policy, not pixel guarantees.
-    replies=True, button=False, more=RELAY_LIMITS['more'], hold=HOLD_LIMIT,
+    replies=True, more=RELAY_LIMITS['more'], hold=HOLD_LIMIT,
     expressions=EXPRESSIONS, actions=ACTIONS, looks=LOOKS, lookHours=LOOK_HOURS, since=SINCE,
     gestures=dict(
         greet=dict(action='approach', expression='smile'),
@@ -51,14 +51,6 @@ WINK = dict(
         celebrate=dict(action='play', expression='laugh'),
         relax=dict(action='rest', expression='sleepy'),
         leave=dict(action='retreat', expression='eyeroll')))
-JOLLY = dict(  # Its actions come from the client's CATALOG.
-    target='Jolly', ref='musewrist-main', label='Jolly', moods=False, device='fr57047mm',
-    text=20, choice=3, textWidthPx=324, choiceWidthPx=76,
-    replies=True, button=False, more=0, hold=0,
-    expressions=('laugh', 'surprised', 'sleepy', 'deadpan', 'raise_brow', 'suppress_laugh'),
-    expressionScope='coffee_scarf; other activities may retain the base pose',
-    gestures=dict(greet=dict(action='wave'), tease=dict(action='attitude'), celebrate=dict(action='cool'),
-                  relax=dict(action='beach'), leave=dict(action='runaway')))
 FACE_KEYS = set(WINK)
 NAME = re.compile('[a-z][a-z0-9_]{0,31}')
 
@@ -91,15 +83,14 @@ def check_face(face):
 
 
 def face_of(client):
-    """The face a client module belongs to: its own FACE, or one of the two built in."""
+    """The face a client module belongs to: its own FACE, or the one built in."""
     own = getattr(client, 'FACE', None)
     if own is not None:
         if check_face(own)['ref'] != client.REF:
             raise ValueError('FACE and REF differ')
         return own
-    for face in (WINK, JOLLY):
-        if face['ref'] == client.REF:
-            return face
+    if client.REF == WINK['ref']:
+        return WINK
     raise ValueError('Unknown target')
 
 
@@ -120,10 +111,9 @@ def abilities(level, face=WINK):
 
     def limit(name):
         return face.get(name, 0) if known((name,)) else 0
-    actions, looks = face.get('actions', {}), face.get('looks', {})  # Without moods, CATALOG has the actions.
+    actions, looks = face.get('actions', {}), face.get('looks', {})
     return dict(expressions=known(face.get('expressions', ())), actions={k: actions[k] for k in known(actions)},
-                looks={k: looks[k] for k in known(looks)}, more=limit('more'), hold=limit('hold'),
-                button=bool(limit('button')))
+                looks={k: looks[k] for k in known(looks)}, more=limit('more'), hold=limit('hold'))
 
 
 def unsupported(can, fields):
@@ -135,8 +125,6 @@ def unsupported(can, fields):
     for field in ('more', 'hold'):
         if field in fields and not can[field]:
             return field, []
-    if len(fields.get('choices', ())) == 1 and not can['button']:
-        return 'button', []
     return None
 
 
@@ -157,12 +145,10 @@ def dialogue(fields, limits, reply_limit=0, op=None):
             raise ValueError('invalid_more')
     if 'choices' in message or op == 'ask':
         choices = message.get('choices')
-        # A line takes one reply button and a question two. Only faces with local replies draw one.
-        sizes = {'act': (), 'say': (1,), 'ask': (2,)}.get(op, (1, 2))
-        if (not isinstance(choices, list) or len(choices) not in sizes
-                or (len(choices) == 1 and not reply_limit)
+        # A line has none and a question two, on every face.
+        if (op in ('act', 'say') or not isinstance(choices, list) or len(choices) != 2
                 or not all(valid(c, limits['choice']) for c in choices)
-                or len({c.casefold() for c in choices}) != len(choices)):
+                or len({c.lower() for c in choices}) != len(choices)):
             raise ValueError('invalid_choices')
     if 'replies' in message:
         lines = message['replies']
@@ -179,11 +165,11 @@ def dialogue(fields, limits, reply_limit=0, op=None):
     return message
 
 
-MOOD_MARGIN = 600        # Replace a mood once it ends within this many seconds.
-MOOD_MINIMUM = 1800      # A required mood must last at least this long.
-CHECK_GAP = 900          # Outside quiet hours the assistant looks at the watch at least this often.
+CHECK_GAP = 900          # Outside quiet hours the assistant looks at the watch this often.
+MOOD_MARGIN = 600        # The hook wakes the assistant for a mood that ends within this many seconds.
+MOOD_AHEAD = CHECK_GAP + MOOD_MARGIN  # Once awake it replaces one that ends before the next look, which saves a wake-up.
+MOOD_MINIMUM = 5400      # A required mood must last at least this long: longer than MOOD_AHEAD, or it is due again at once.
 MESSAGE_GAP = 1800       # It speaks again this long after a message that is no longer waiting.
-SCENE_LIFETIME = 4*3600  # A face without moods gets a new scene at least this often.
 
 
 SPOKEN = ('message', 'reply')
@@ -209,25 +195,16 @@ def message_due(state):
     return 'message' if last is None or now - last['at'] >= MESSAGE_GAP else None
 
 
-def required_action(moods, state, performance=None, scene_age=None):
-    """What the character needs now: 'mood', 'reply' or 'message' on a face with moods, 'scene' on one without, or None.
-
-    A mood travels beside messages, so an open question does not block it. A scene is itself
-    a message and has to wait until the open one closes.
-    """
-    now, busy = state.get('now'), state.get('busy')
-    if not isinstance(busy, bool):
+def required_action(state, performance=None, margin=MOOD_MARGIN):
+    """What the character needs now: 'mood', 'reply', 'message' or None. A mood travels beside messages, so an
+    open question does not block it."""
+    now = state.get('now')
+    if not isinstance(state.get('busy'), bool) or type(now) is not int:
         return None
-    if moods:
-        ends = performance.get('expiresAt') if isinstance(performance, dict) else None
-        if type(now) is not int:
-            return None
-        if type(ends) is not int or ends - now <= MOOD_MARGIN:
-            return 'mood'
-        return message_due(state)
-    if busy:
-        return None
-    return 'scene' if scene_age is None or scene_age >= SCENE_LIFETIME else None
+    ends = performance.get('expiresAt') if isinstance(performance, dict) else None
+    if type(ends) is not int or ends - now <= margin:
+        return 'mood'
+    return message_due(state)
 
 
 def satisfies(required, op, fields):
@@ -236,15 +213,13 @@ def satisfies(required, op, fields):
         return op in WRITE
     if op != 'act':
         return False
-    if required == 'scene':
-        return bool(fields.keys() & {'action', 'gesture'})
     if 'stages' in fields:
         return sum(stage['duration'] for stage in fields['stages']) >= MOOD_MINIMUM
     return bool(fields.keys() & {'action', 'expression'}) and fields.get('duration', 0) >= MOOD_MINIMUM
 
 
 def next_step(state, results, quiet=False, required=None):
-    """A pending result still needs processing during quiet hours. A required mood or scene
+    """A pending result still needs processing during quiet hours. A required mood
     comes before any message. An open message blocks the next one, except at a relay that lets
     the new one replace it and therefore reports lastMessage."""
     if not isinstance(results, list) or not isinstance(state, dict):

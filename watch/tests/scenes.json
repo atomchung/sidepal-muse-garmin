@@ -1,0 +1,22 @@
+[
+ {"name": "clock", "storage": {"watch": "demo", "device": "d", "count": 0}},
+ {"name": "hello"},
+ {"name": "invite", "run": "hold('words')"},
+ {"name": "later", "run": "hold('words');advance(500);hold('right')"},
+ {"name": "guide", "run": "hold('words');advance(500);hold('left')"},
+ {"name": "ready", "storage": {"guide": true}},
+ {"name": "code", "storage": {"guide": true}, "run": "hold('words')"},
+ {"name": "waiting", "storage": {"guide": true}, "run": "hold('words');advance(500);hold('character')"},
+ {"name": "expired", "storage": {"device": "d", "ownCode": "123456"}},
+ {"name": "welcome", "storage": {"watch": "demo", "device": "d", "count": 0, "joined": true}},
+ {"name": "line", "storage": {"watch": "demo", "device": "d", "count": 0, "inbox": {"id": "q", "expiresAt": "now+600", "durationSec": 60, "expression": "smile", "action": "idle", "text": "文件整理好了，放在老地方。"}}},
+ {"name": "line-known", "storage": {"watch": "demo", "device": "d", "count": 0, "inbox": {"id": "q", "expiresAt": "now+600", "durationSec": 60, "expression": "smile", "action": "idle", "text": "文件整理好了，放在老地方。"}, "holds": [3, 3, "now-60"]}},
+ {"name": "line-english", "storage": {"watch": "demo", "device": "d", "count": 0, "inbox": {"id": "q", "expiresAt": "now+600", "durationSec": 60, "expression": "smile", "action": "idle", "text": "Ready for a walk?"}}},
+ {"name": "question", "storage": {"watch": "demo", "device": "d", "count": 0, "inbox": {"id": "q", "expiresAt": "now+600", "durationSec": 60, "expression": "smile", "action": "idle", "text": "今天有沒有好好吃飯呀？", "choices": ["吃了", "還沒"]}}},
+ {"name": "answered", "storage": {"watch": "demo", "device": "d", "count": 0, "inbox": {"id": "q", "expiresAt": "now+600", "durationSec": 60, "expression": "smile", "action": "idle", "text": "今天有沒有好好吃飯呀？", "choices": ["吃了", "還沒"], "replies": [null, "去吃點東西嘛。"]}}, "run": "hold('right')"},
+ {"name": "note-1", "storage": {"watch": "demo", "device": "d", "count": 0, "inbox": {"id": "q", "expiresAt": "now+600", "durationSec": 60, "expression": "smile", "action": "idle", "text": "晚點再忙？", "more": "第一，先回他收到，時間寫明早十點。第二，附件用昨天那版，不要再改標題。第三，會議別約週五，他整天在外面。都弄完大概二十分鐘，做完就去吃飯。"}}},
+ {"name": "note-2", "storage": {"watch": "demo", "device": "d", "count": 0, "inbox": {"id": "q", "expiresAt": "now+600", "durationSec": 60, "expression": "smile", "action": "idle", "text": "晚點再忙？", "more": "第一，先回他收到，時間寫明早十點。第二，附件用昨天那版，不要再改標題。第三，會議別約週五，他整天在外面。都弄完大概二十分鐘，做完就去吃飯。"}}, "run": "hold('message')"},
+ {"name": "note-question", "storage": {"watch": "demo", "device": "d", "count": 0, "inbox": {"id": "q", "expiresAt": "now+600", "durationSec": 60, "expression": "smile", "action": "idle", "text": "晚點再忙？", "more": "第一，先回他收到，時間寫明早十點。第二，附件用昨天那版，不要再改標題。第三，會議別約週五，他整天在外面。都弄完大概二十分鐘，做完就去吃飯。", "choices": ["好", "再等等"]}}, "run": "hold('message')"},
+ {"name": "put-off", "storage": {"watch": "demo", "device": "d", "count": 0, "inbox": {"id": "q", "expiresAt": "now+600", "durationSec": 60, "expression": "smile", "action": "idle", "text": "今天有沒有好好吃飯呀？", "choices": ["吃了", "還沒"]}}, "run": "hold('message')"},
+ {"name": "dim", "storage": {"watch": "demo", "device": "d", "count": 0}, "run": "v.onEnterSleep()"}
+]

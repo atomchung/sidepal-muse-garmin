@@ -35,10 +35,7 @@ def read(root):
     spec = importlib.util.spec_from_file_location('face_client', Path(root)/'backend/wink_muse.py')
     client = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(client)
-    face = face_of(client)
-    if not face['moods']:
-        raise ValueError('This relay is for faces with moods')
-    return face
+    return face_of(client)
 
 
 def faces_in(folder):
@@ -52,7 +49,10 @@ def build(out, faces=(), remove=None):
     if remove is not None:
         del known[remove]
     for face in faces:
-        known[face['target'].lower()] = dict(ref=face['ref'], face=face)
+        name = face['target'].lower()
+        if known.get(name, face)['ref'] != face['ref']:
+            raise ValueError(f'{name} is there with another ref. Remove it first, or give the new face its own name.')
+        known[name] = dict(ref=face['ref'], face=face)
     if len({row['ref'] for row in known.values()}) != len(known):
         raise ValueError('Two faces have the same ref')
     out.mkdir(parents=True, exist_ok=True)

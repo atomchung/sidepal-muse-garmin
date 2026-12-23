@@ -31,6 +31,8 @@ class WristPlan {
         if(plan!=null && plan["stages"]==null){selected=plan;resolve(plan["expression"],plan["action"]);}
     }
     function resolve(expression,action){}
+    // Muse's own reactions to a held character, in the face's own terms, or null.
+    function holds(){return null;}
     function active(seconds){
         if(plan==null || plan["expiresAt"]==null || seconds>=plan["expiresAt"]){return false;}
         if(plan["stages"]==null){return true;}
@@ -61,10 +63,15 @@ class WristFace extends WatchUi.WatchFace {
     var recall=false,replaying=false,opened=false;
     var pending=false,reopenId=null,reopenUntil=0,started=0,until=0;
     function initialize(){WatchFace.initialize();}
+    // A face ends whatever it was playing out.
     function resetReaction(){}
+    // A face takes the expression and the action of a message.
     function presentCue(item){}
+    // The lines of an open note, and the page of them on screen. See WristController.fold.
+    var page=null,leaf=0;
+    function reset(){page=null;leaf=0;resetReaction();}
     function clearCue(){
-        resetReaction();
+        reset();
         replaying=false;opened=false;cue=null;remote=false;shown=false;viewId=null;answered=-1;until=0;
     }
     function selectedGesture(){
@@ -158,7 +165,7 @@ class WristFace extends WatchUi.WatchFace {
         }
     }
     function replay(item){
-        resetReaction();cue=item;remote=false;replaying=true;shown=false;
+        reset();cue=item;remote=false;replaying=true;shown=false;
         started=System.getTimer();until=started+8000;
         presentCue(cue);
     }
@@ -184,7 +191,7 @@ class WristFace extends WatchUi.WatchFace {
         var resume=reopenId!=null && inbox["id"].equals(reopenId) && Time.now().value()<reopenUntil;
         if(!manual && !resume && inbox["choices"]!=null && count!=null && count>=2){pending=true;return;}
         if(!manual && until>System.getTimer()){return;}
-        resetReaction();until=0;cue=inbox;remote=true;started=System.getTimer();answered=-1;
+        reset();until=0;cue=inbox;remote=true;started=System.getTimer();answered=-1;
         presentCue(cue);
         if(cue["choices"]==null){until=started+cue["durationSec"]*1000;}
     }

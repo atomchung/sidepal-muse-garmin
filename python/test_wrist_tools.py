@@ -97,7 +97,7 @@ class ToolTests(unittest.TestCase):
         self.assertEqual(set(kit.run('turn')['options']), {'say', 'ask', 'act', 'mood', 'scenes'})
 
     def test_a_missing_or_ending_mood_comes_first(self):
-        plan = dict(requestId='m', action='rest', expression='sleepy', duration=3600)
+        plan = dict(requestId='m', action='rest', expression='sleepy', duration=5400)
         for performance in (None, mood(at(14, 10)), mood(at(13))):
             self.relay.caps['performance'] = performance
             turn = kit.run('turn')
@@ -115,13 +115,13 @@ class ToolTests(unittest.TestCase):
         self.assertFalse([c for c in self.relay.calls if c[0] == 'POST'])
         self.assertEqual(self.journal(), [])
         self.assertEqual(kit.run('act', plan)['status'], 'accepted')
-        self.relay.caps['performance'] = mood(at(14, 11))
+        self.relay.caps['performance'] = mood(at(14, 26))
         self.assertEqual(kit.run('turn')['next'], 'ready')
         self.assertTrue(kit.run('skip', dict(reason='enough'))['recorded'])
 
     def test_two_long_enough_stages_satisfy_the_mood(self):
         self.relay.caps['performance'] = None
-        stages = [dict(action='seek', expression='raise_brow', duration=900), dict(action='rest', expression='blank', duration=900)]
+        stages = [dict(action='seek', expression='raise_brow', duration=2700), dict(action='rest', expression='blank', duration=2700)]
         self.assertEqual(kit.run('act', dict(requestId='st', stages=stages))['status'], 'accepted')
 
     def test_more_travels_with_a_message_only(self):
@@ -137,24 +137,21 @@ class ToolTests(unittest.TestCase):
         self.assertTrue(all('90' in offered[k]['more'] and 'more' not in offered[k]['json'] for k in ('say','ask','ask_with_follow_up')))
         self.assertNotIn('more',offered['act'])
 
-    def test_a_line_may_carry_one_button(self):
-        line = dict(requestId='b', text='我找到一個東西。', expression='wink', choices=['說來聽聽'])
-        # The goldfish takes a held line instead, so it offers and accepts none.
-        self.assertNotIn('choices', kit.run('turn')['options']['say']['json'])
-        with self.assertRaises(ValueError) as caught:
-            kit.run('say', line)
-        self.assertEqual(kit.explain(caught.exception)['error'], 'unsupported_button')
-        with patch.dict(WINK, button=True):
-            self.one_button(line)
-
-    def one_button(self, line):
-        self.assertEqual(len(kit.run('turn')['options']['say']['json']['choices']), 1)
+    def test_a_line_has_no_choices_and_a_question_two(self):
+        options = kit.run('turn')['options']
+        self.assertNotIn('choices', options['say']['json'])
+        self.assertEqual(len(options['ask']['json']['choices']), 2)
+        line = dict(requestId='b', text='我找到一個東西。', expression='wink')
+        for op, choices in (('say', ['說來聽聽']), ('say', ['好', '不要']), ('ask', ['說來聽聽']), ('ask', []),
+                            ('ask', ['好', '好']), ('ask', ['A', 'a']), ('ask', ['A', 'B', 'C']), ('ask', '好')):
+            with self.assertRaises(ValueError, msg=(op, choices)) as caught:
+                kit.run(op, dict(line, choices=choices))
+            told = kit.explain(caught.exception)
+            self.assertEqual(told['error'], 'invalid_choices')
+            self.assertIn('no single button', told['next'])
+        with self.assertRaises(ValueError):
+            kit.run('ask', line)
         self.assertEqual(kit.run('say', line)['status'], 'accepted')
-        self.relay.caps['level'] = 0
-        self.assertNotIn('choices', kit.run('turn')['options']['say']['json'])
-        with self.assertRaises(ValueError) as caught:
-            kit.run('say', dict(line, requestId='c'))
-        self.assertEqual(kit.explain(caught.exception)['error'], 'unsupported_button')
 
     def test_a_look_goes_with_a_mood_only(self):
         turn = kit.run('turn')
@@ -280,17 +277,16 @@ class ToolTests(unittest.TestCase):
 
     def test_events_of_a_face_that_did_not_answer_stay_known(self):
         path = kit.client.HOME/'events.json'
-        self.assertEqual(kit.fresh_events(path, ['wink:mood_due', 'jolly:'+ID]), ['wink:mood_due', 'jolly:'+ID])
-        self.assertEqual(kit.fresh_events(path, ['jolly:'+ID], ['wink']), [])
-        self.assertEqual(kit.fresh_events(path, ['wink:mood_due', 'jolly:'+ID]), [])
-        self.assertEqual(kit.fresh_events(path, ['jolly:'+ID]), [])
-        self.assertEqual(kit.fresh_events(path, ['wink:mood_due', 'jolly:'+ID]), ['wink:mood_due'])
+        self.assertEqual(kit.fresh_events(path, ['wink:mood_due', 'lulu:'+ID]), ['wink:mood_due', 'lulu:'+ID])
+        self.assertEqual(kit.fresh_events(path, ['lulu:'+ID], ['wink']), [])
+        self.assertEqual(kit.fresh_events(path, ['wink:mood_due', 'lulu:'+ID]), [])
+        self.assertEqual(kit.fresh_events(path, ['lulu:'+ID]), [])
+        self.assertEqual(kit.fresh_events(path, ['wink:mood_due', 'lulu:'+ID]), ['wink:mood_due'])
 
     def test_a_new_pairing_inherits_nothing(self):
         self.relay.caps['performance'] = None
         self.assertEqual(kit.run('hook')['wake'], ['mood_due'])
         kit.note(dict(op='act', action='wave', requestId='old', id=ID))
-        self.assertLess(kit.scene_age(), 60)
         def redeem(args, key='new'):
             self.assertEqual(args, ['pair'])
             if key:
@@ -299,12 +295,11 @@ class ToolTests(unittest.TestCase):
         with patch.object(kit.client, 'main', side_effect=lambda args: redeem(args, None), create=True):
             with self.assertRaises(SystemExit):
                 kit.cli(['pair'])  # The code was not redeemed: the old pairing keeps its history.
-        self.assertIsNotNone(kit.scene_age())
+        self.assertEqual([row['requestId'] for row in kit.recent() if row['op'] == 'act'], ['old'])
         out = io.StringIO()
         with patch.object(kit.client, 'main', side_effect=redeem, create=True), patch('sys.stdout', out):
             kit.cli(['pair'])  # Redeemed, but the first status read failed.
         self.assertTrue(json.loads(out.getvalue())['paired'])
-        self.assertIsNone(kit.scene_age())
         self.assertEqual(kit.run('hook')['wake'], ['check_due', 'mood_due'])
 
     def test_hook_prints_nothing_without_news(self):
@@ -437,7 +432,7 @@ class ToolTests(unittest.TestCase):
                                      'performance', 'greeting', 'next', 'why', 'required', 'quiet', 'level'})
         self.relay.state['busy'] = True  # An open message can be replaced.
         self.assertEqual(kit.run('observe')['why'], 'ready')
-        del self.relay.state['lastMessage']  # Jolly's relay does not replace messages.
+        del self.relay.state['lastMessage']  # A relay that does not say so keeps the open one.
         self.assertEqual(kit.run('observe')['why'], 'message_open')
 
     def test_wink_speaks_once_the_last_message_was_seen(self):
@@ -490,6 +485,24 @@ class ToolTests(unittest.TestCase):
         self.relay.results.append(dict(id=ID, status='answered', answer=dict(label='好')))
         self.assertEqual(wake(1), [ID])
         self.assertIn('reply on the watch now', ' '.join(kit.run('turn')['steps']))
+
+    def test_one_look_serves_the_mood_that_ends_before_the_next(self):
+        now = self.relay.state['now']
+        for left, due in ((kit.MOOD_AHEAD, 'mood'), (kit.MOOD_AHEAD+1, None)):
+            self.relay.caps['performance'] = mood(now+left)
+            self.assertEqual(kit.run('turn')['required'], due)
+            self.assertIsNone(kit.run('hook'))  # Too early to wake Muse for it.
+        self.relay.caps['performance'] = mood(now+kit.MOOD_MARGIN)
+        self.assertEqual(kit.run('hook')['wake'], ['mood_due'])
+        self.assertGreater(kit.MOOD_MINIMUM, kit.MOOD_AHEAD)
+
+    def test_a_watch_that_is_away_wakes_nobody_except_for_what_the_user_did(self):
+        self.relay.caps['performance'] = None
+        (kit.client.HOME/'looked').unlink()
+        self.assertEqual(kit.hook_events(worn=False), [])
+        self.assertEqual(kit.hook_events(), ['check_due', 'mood_due'])
+        self.relay.results = [dict(id=ID, status='answered', answer=dict(label='好'))]
+        self.assertEqual(kit.hook_events(worn=False), [ID])
 
     def test_quiet_hours_do_not_even_ask_the_relay(self):
         kit.run('settings', dict(quiet='23:00-08:30', timezone='+08:00'))
@@ -555,54 +568,6 @@ class ToolTests(unittest.TestCase):
             list(pool.map(lambda n: kit.note(dict(op='skip', reason=str(n))), range(40)))
         self.assertEqual(len(self.journal()), 40)
 
-    def test_jolly_offers_a_scene(self):
-        catalog = dict(activities=[dict(action=a, name=a.title(), expression='smile')
-                                   for a in ('wave', 'attitude', 'cool', 'beach', 'runaway', 'coffee_scarf')])
-        # Jolly's relay does not report it, and its tool has no history yet.
-        del self.relay.state['lastMessage']
-        with patch.object(kit.client, 'REF', 'musewrist-main'), patch.object(kit.client, 'CATALOG', catalog, create=True):
-            turn = kit.run('turn')
-            self.assertNotIn('history', turn)
-            self.assertNotIn('history', kit.run('catalog')['tools'])
-            with self.assertRaises(ValueError):
-                kit.run('history')
-            self.assertEqual((turn['next'], turn['why'], set(turn['options'])), ('perform', 'scene_due', {'scene'}))
-            self.assertIn('coffee_scarf', turn['options']['scene']['json']['action'])
-            for op, fields in (('skip', dict(reason='no')), ('say', dict(requestId='s', text='hi'))):
-                with self.assertRaises(kit.Refused):
-                    kit.run(op, fields)
-            self.relay.state['busy'] = True
-            self.assertEqual(kit.run('turn')['why'], 'message_open')
-            self.relay.state['busy'] = False
-            kit.run('act', dict(requestId='c', action='coffee_scarf'))
-            turn = kit.run('turn')
-            self.assertEqual((turn['next'], turn['required']), ('ready', None))
-            self.assertEqual(set(turn['options']), {'say', 'ask', 'ask_with_follow_up', 'act', 'scene'})
-            self.assertNotIn('expression', turn['options']['say']['json'])
-            later = kit.time.time() + 4*3600
-            with patch.object(kit.time, 'time', return_value=later):
-                self.assertEqual(kit.run('turn')['why'], 'scene_due')
-
-    def test_jolly_never_offers_one_button(self):
-        """Its adapter turns local replies on, but the watch draws two choices or none."""
-        catalog, shared = dict(activities=[dict(action='wave', name='Wave', expression='smile')]), kit.profile
-
-        def adapted():
-            current = shared()
-            current['display']['replyDepth'] = 1
-            return current
-        del self.relay.state['lastMessage']
-        with patch.object(kit.client, 'REF', 'musewrist-main'), patch.object(kit.client, 'CATALOG', catalog, create=True), \
-                patch.object(kit, 'profile', adapted):
-            kit.run('act', dict(requestId='c', action='wave'))
-            options = kit.run('turn')['options']
-            self.assertNotIn('choices', options['say']['json'])
-            self.assertEqual(len(options['ask']['json']['choices']), 2)
-            with self.assertRaises(kit.Unsupported):
-                kit.build('say', dict(requestId='s', text='hi', choices=['Hi']))
-            kit.build('say', dict(requestId='s', text='hi'))
-            kit.build('ask', dict(requestId='s', text='hi', choices=['Hi', 'No'], replies=['Hey', None]))
-
     def test_a_third_face_brings_its_own_description(self):
         """One set of actions that carry their own expression, no looks and no longer notes."""
         face = dict(target='Sample', ref='sample-main', moods=True, text=20, choice=4, replies=True,
@@ -620,7 +585,7 @@ class ToolTests(unittest.TestCase):
             self.assertEqual(set(turn['options']['mood']['json']), {'requestId', 'action', 'duration'})
             self.assertFalse(any('look' in item or 'hold' in item for item in turn['options'].values()))
             kit.run('act', dict(requestId='m', action='nap', duration=7200))
-            kit.run('act', dict(requestId='n', stages=[dict(action='nap', duration=3600), dict(action='walk', duration=60)]))
+            kit.run('act', dict(requestId='n', stages=[dict(action='nap', duration=5400), dict(action='walk', duration=60)]))
             self.relay.caps['performance'] = dict(action='nap', expiresAt=at(23, 59))
             turn = kit.run('turn')
             self.assertEqual((turn['next'], turn['limits']['text']), ('ready', 20))
@@ -641,7 +606,7 @@ class ToolTests(unittest.TestCase):
                      dict(greet=dict(action='fly')), dict(hug=dict(action='nap')), dict(greet=dict(action='nap')),
                      dict(greet=dict(action='wave', expression='smile')))),
                  dict(gestures=dict(greet=dict(action='wave'))), dict(expressions=('smile',)), dict(expressions=('deadpan', 'joyful')),
-                 dict(ref='sample'), dict(colour='red')]
+                 dict(ref='sample'), dict(colour='red'), dict(button=True)]
         for change in wrong:
             with self.assertRaises(ValueError, msg=change), patch.object(kit.client, 'FACE', dict(face, **change), create=True):
                 kit.run('catalog')
@@ -653,7 +618,7 @@ class PackedToolTest(unittest.TestCase):
         text = (Path(__file__).resolve().parents[1]/'scripts/sidepal.py').read_text()
         line = next(row for row in text.splitlines() if row.startswith('HOME_ENTRY = json.loads('))
         entry = json.loads(eval(line.removeprefix('HOME_ENTRY = json.loads(').removesuffix(')')))
-        self.assertEqual(entry['ref'], 'wink-main')
+        self.assertEqual((entry['ref'], entry['face']), ('wink-main', json.loads(json.dumps(wrist_pack.WINK))))
         self.assertEqual(text, wrist_pack.assemble(entry))
 
 

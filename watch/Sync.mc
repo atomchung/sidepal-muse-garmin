@@ -26,8 +26,15 @@ import Toybox.Lang;
     var attempt=readKey("attempt");
     return readKey("device")!=null && attempt!=null && Time.now().value()<attempt+86400;
 }
-// One message at a time. A newer one takes the place of the last, seen or not.
+// One message at a time. A newer one takes the place of the last, seen or not. A question has two
+// choices. Anything else is a line to read, and never answers for the wearer.
 (:background) function newInbox(item){
+    var choices=item["choices"];
+    if(choices!=null && !(choices instanceof Array && choices.size()==2 && choices[0] instanceof Lang.String
+            && choices[1] instanceof Lang.String && !choices[0].equals(choices[1]))){
+        item.remove("choices");item.remove("replies");item.remove("reactions");
+    }
+    if(item["choices"]==null && item["durationSec"]==null){item["durationSec"]=8;}
     dropKey("next");dropKey("lastText");saveKey("count",0);saveKey("inbox",item);
 }
 (:background) function schedule(){
@@ -38,19 +45,17 @@ import Toybox.Lang;
     try{Background.registerForTemporalEvent(new Time.Moment(now));}
     catch(e){Background.registerForTemporalEvent(new Time.Duration(300));}
 }
-function queueEvent(id,op,body){
+// When it happened comes with it. A choice keeps this local; a view reports it, since it may arrive much later.
+function queueEvent(id,op,body){addEvent([id,op,body,Time.now().value()]);}
+function addEvent(event){
     if(!syncEnabled()){return;}
     var queue=readKey("events");
     if(queue==null){queue=[];}
-    // When it happened. A choice keeps this local; a view reports it, since it may arrive much later.
-    queue.add([id,op,body,Time.now().value()]);saveKey("events",queue);
+    queue.add(event);saveKey("events",queue);
 }
 // The wearer held the line to say they have read it. It travels with the end of that display.
 function queueRead(id,viewId){
-    if(!syncEnabled()){return;}
-    queueEvent(id,"view",{"viewId"=>viewId,"state"=>"hidden"});
-    var queue=readKey("events");
-    queue[queue.size()-1].add(true);saveKey("events",queue);
+    addEvent([id,"view",{"viewId"=>viewId,"state"=>"hidden"},Time.now().value(),true]);
 }
 (:background)
 class Sync extends System.ServiceDelegate {

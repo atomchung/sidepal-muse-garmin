@@ -1,4 +1,4 @@
-// One relay for many watch faces with moods, as a Cloudflare Worker with one D1 database.
+// One relay for many watch faces, as a Cloudflare Worker with one D1 database.
 // Every face has its own path, /<name>, and under it the same routes and rules as the Python relay in pacepal-wink;
 // relay/test.py compares the two. faces.mjs comes from the FACE of each through build.py. Nothing in this file names a face.
 // A pairing belongs to one face: its code, its device and both credentials mean nothing under another path.
@@ -34,7 +34,6 @@ function supported({face,actions,expressions,looks},level,body){
   for(const [field,names] of [['expression',expressions],['action',actions],['look',looks]])
    if(has(part,field)&&!(names.includes(part[field])&&known(part[field])))fail(422,'unsupported_'+field,names.filter(known))
  for(const field of ['more','hold'])if(has(body,field)&&!(face[field]&&known(field)))fail(422,'unsupported_'+field,[])
- if(body.choices?.length===1&&!(face.button&&known('button')))fail(422,'unsupported_button',[])
 }
 function dialogue({face},body){
  const {text,more,choices,replies,reactions}=body, lines=face.replies?face.text:0
@@ -42,7 +41,7 @@ function dialogue({face},body){
  if(has(body,'choices')&&!has(body,'text'))fail(422,'question_requires_text')
  if(has(body,'text')&&!line(text,face.text))fail(422,'invalid_text')
  if(has(body,'more')&&!(has(body,'text')&&line(more,90)))fail(422,'invalid_more')
- if(has(body,'choices')&&!(Array.isArray(choices)&&[1,2].includes(choices.length)&&(choices.length===2||lines)
+ if(has(body,'choices')&&!(Array.isArray(choices)&&choices.length===2
   &&choices.every(x=>line(x,face.choice))&&new Set(choices.map(x=>x.toLowerCase())).size===choices.length))fail(422,'invalid_choices')
  if(has(body,'replies')&&!beside(replies,x=>line(x,lines)))fail(422,'invalid_replies')
  if(has(body,'reactions')&&!beside(reactions,x=>REACTIONS.includes(x)))fail(422,'invalid_reactions')
