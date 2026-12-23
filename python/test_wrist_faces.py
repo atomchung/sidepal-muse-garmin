@@ -2,9 +2,12 @@
 import importlib.util
 from datetime import datetime, timezone
 from pathlib import Path
+import io
+import json
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError, URLError
 from zoneinfo import ZoneInfo
 
 SPEC = importlib.util.spec_from_file_location('sidepal', Path(__file__).parents[1]/'scripts'/'sidepal.py')
@@ -55,6 +58,85 @@ class FaceTests(unittest.TestCase):
         with patch.object(tool, 'facts', return_value=[dict(at=first, text='跑完了')]):
             self.assertEqual(tool.current_facts(where, first+20*60), ['01:50 跑完了'])
             self.assertEqual(tool.current_facts(where, first-60), [])
+
+
+class ReadTests(unittest.TestCase):
+    """What turn says when the face on the wrist cannot be read."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        home = Path(folder.name)
+        self.enterContext(patch.object(tool, 'ROOT', home/'wrist-assistant'))
+        self.enterContext(patch.object(tool.Path, 'home', return_value=home))
+        self.pauses = self.enterContext(patch.object(tool.time, 'sleep'))
+        key = home/'.config'/'pacepal-wink'/'agent'
+        key.parent.mkdir(parents=True)
+        key.write_text('a'*43)
+        tool.write_file(home/'wrist-assistant'/'faces'/'wink.json', json.dumps(dict(tool.HOME_ENTRY, at=int(tool.time.time()))))
+        self.failures, self.asked = [], []
+        self.enterContext(patch.object(tool, 'build_opener', return_value=self))
+
+    def open(self, request, timeout):
+        """The relay: a paired watch that has no mood yet, after the failures that a test asks for."""
+        path = request.full_url.split('/v1/muse')[1].split('?')[0]
+        self.asked.append((request.get_method(), path))
+        if self.failures:
+            failure = self.failures.pop(0) if isinstance(self.failures, list) else self.failures(path)
+            if isinstance(failure, Exception):
+                raise failure
+            if failure is not None:
+                return io.BytesIO(failure)
+        now = int(tool.time.time())
+        return io.BytesIO(json.dumps({
+            '/interactions/results': dict(results=[], watchSeenAt=now),
+            '/interactions/context': dict(now=now, busy=False, lastMessage=None),
+            '/interactions/express': dict(level=1, performance=None)}.get(path, {})).encode())
+
+    def http(self, code, body=b''):
+        return HTTPError('https://relay.test', code, 'x', {}, io.BytesIO(body))
+
+    def always(self, failure):
+        self.failures = lambda path: failure() if callable(failure) else failure
+
+    def test_a_read_that_fails_for_a_moment_is_tried_again(self):
+        for failure in (URLError('reset'), ConnectionResetError('reset'), self.http(503), b'<html>'):
+            self.failures, self.asked = [failure], []
+            seen = tool.route(['turn'])
+            self.assertEqual((seen['why'], seen['unavailable'], seen['problems']), ('mood_due', [], {}))
+            self.assertEqual(len(self.asked), 5)  # Four reads and one more try.
+        self.assertEqual(self.pauses.call_count, 4)
+
+    def test_a_refusal_a_timeout_and_a_write_are_not_tried_again(self):
+        for method, failure in (('GET', self.http(403)), ('GET', TimeoutError('timed out')), ('GET', URLError(TimeoutError('timed out'))),
+                                ('POST', URLError('reset')), ('PUT', self.http(500))):
+            self.failures, self.asked = [failure], []
+            with self.assertRaises(URLError):
+                tool.request('https://relay.test/v1/muse/x', method)
+            self.assertEqual(len(self.asked), 1)
+        self.pauses.assert_not_called()
+
+    def test_turn_says_why_the_relay_could_not_be_read(self):
+        for failure, expected in ((lambda: self.http(403), dict(error='http_403', status=403)),
+                                  (lambda: self.http(500, b'{"error":"internal"}'), dict(error='internal', status=500)),
+                                  (lambda: URLError('Tunnel connection failed: 403 Forbidden'),
+                                   dict(error='network', detail='Tunnel connection failed: 403 Forbidden')),
+                                  (lambda: TimeoutError('timed out'), dict(error='network', detail='timed out'))):
+            self.always(failure)
+            for op in ('turn', 'observe'):
+                seen = tool.route([op])
+                self.assertEqual((seen['next'], seen['why'], seen['unavailable'], seen['problems']),
+                                 ('wait', 'face_unavailable', ['wink'], dict(wink=expected)))
+        self.assertIn('says nothing about the watch', tool.route(['turn'])['steps'][0])
+
+    def test_an_error_of_the_tool_is_not_blamed_on_the_relay(self):
+        faces = tool.Faces()
+        faces.look()
+        with patch.object(faces.kits['wink'], 'run', side_effect=KeyError('mood')):
+            seen = faces.collect('turn')
+        self.assertEqual((seen['next'], seen['why'], seen['problems']['wink']),
+                         ('wait', 'tool_error', dict(error='tool_error', detail="KeyError: 'mood'")))
+        self.assertIn('This tool failed', seen['steps'][0])
 
 
 if __name__ == '__main__':

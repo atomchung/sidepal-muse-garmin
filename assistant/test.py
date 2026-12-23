@@ -314,6 +314,7 @@ def check(b):
     b.tool('hook')
     assert 'down' not in json.loads(state.read_text()) or json.loads(state.read_text())['down'] is None
     assert down['unavailable'] == ['wink'] and down['active'] == 'wink' and down['next'] == 'wait', down
+    assert down['why'] == 'face_unavailable' and down['problems']['wink']['error'] == 'network', down
     b.watch('jolly')
     seen = b.tool('turn')
     assert seen['active'] == 'jolly' and seen['next'] != 'wait', 'The user changed to a face whose relay works'

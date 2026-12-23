@@ -4,6 +4,7 @@ A face is an entry of plain data: the address of its relay, its ref, and what it
 the packer, is the face this tool came with. The others are fetched from their relays when the user adds or pairs
 them, so a new face needs no new tool.
 """
+from http.client import HTTPException
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -39,7 +40,27 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+RETRY_AFTER = 1  # Seconds before a failed read is tried once more.
+
+
 def request(url, method='GET', body=None, key=None):
+    """Ask a relay. Every failure on the way is a URLError, so any other exception is the tool's own. A read that
+    failed for a moment is tried once more; a write is not, and neither is a timeout, which has waited long enough."""
+    for last in (method != 'GET', True):
+        try:
+            return ask_relay(url, method, body, key)
+        except HTTPError as error:
+            if last or error.code < 500:
+                raise
+            error.close()
+        except (OSError, ValueError, HTTPException) as error:
+            reason = getattr(error, 'reason', error)
+            if last or isinstance(reason, TimeoutError):
+                raise error if isinstance(error, URLError) else URLError(reason) from error
+        time.sleep(RETRY_AFTER)
+
+
+def ask_relay(url, method, body, key):
     headers = {'User-Agent': 'WristTools/1.0', 'Content-Type': 'application/json'}
     if key:
         headers['Authorization'] = 'Bearer '+key
@@ -53,6 +74,13 @@ def request(url, method='GET', body=None, key=None):
 def require(ok, message):
     if not ok:
         raise ValueError(message)
+
+
+def problem(kit, error):
+    """Why a face could not be read: what the relay or the network said, or the tool's own error."""
+    if isinstance(error, URLError):
+        return {k: v for k, v in kit.explain(error).items() if k != 'next'}
+    return dict(error='tool_error', detail=(type(error).__name__+': '+str(error))[:160])
 
 
 def address(url):
@@ -225,7 +253,7 @@ class Faces:
         self.paired = [name for name, kit in self.kits.items() if kit.client.KEY.is_file()]
         self.state = stored(ROOT/'active.json')
         self.active = self.state.get('active') if self.state.get('active') in self.paired else None
-        self.rows, self.missing, self.expired = {}, [], []
+        self.rows, self.missing, self.problems, self.expired = {}, [], {}, []
         self.share_settings()
 
     def share_settings(self):
@@ -254,7 +282,7 @@ class Faces:
         counts; with no other face left the refusal is the answer."""
         require(self.paired, 'No face is paired here')
         now, seen = int(time.time()), dict(self.state.get('seen') or {})
-        self.rows, self.missing, refused = {}, [], {}
+        self.rows, self.missing, self.problems, refused = {}, [], {}, {}
         for name in self.paired:
             try:
                 answer = self.kits[name].run('results')
@@ -267,6 +295,7 @@ class Faces:
                     refused[name] = error
                 else:
                     self.missing.append(name)
+                    self.problems[name] = problem(self.kits[name], error)
         self.expired = list(refused)
         able = [name for name in self.paired if name not in refused]
         if not able:
@@ -292,16 +321,18 @@ class Faces:
         inbox, missing = {}, [name for name in self.missing if name != self.active]
         try:
             current = self.kits[self.active].run(op)
-        except OFFLINE:
+        except OFFLINE as error:
             current = dict(target=self.active, next='wait', results=[])
             missing.append(self.active)
+            self.problems[self.active] = problem(self.kits[self.active], error)
         for name in self.paired:
             rows = current['results'] if name == self.active else self.rows.get(name)
             if rows:
                 inbox[name] = rows
                 if op == 'turn' and name != self.active:
                     self.kits[name].log_results(rows)
-        current.update(active=self.active, faceChanged=self.changed(), inbox=inbox, unavailable=missing, expired=self.expired)
+        current.update(active=self.active, faceChanged=self.changed(), inbox=inbox, unavailable=missing,
+                       problems={name: self.problems[name] for name in missing}, expired=self.expired)
         if op == 'turn':  # One journal view across faces, the latest eight entries.
             merged = [row for kit in self.kits.values() for row in kit.recent(0)]
             current['recent'] = sorted(merged, key=lambda row: row.get('at', 0))[-8:]
@@ -311,9 +342,12 @@ class Faces:
                 current['steps'] = ["inbox lists results by face. Each is the user's choice (answer.label) or an expiry; an expiry or no answer is not a choice.",
                                     'Handle each once, then run ack <id> for it.', 'Run turn again before writing to the watch.']
         elif self.active in missing:  # Another face that does not answer never holds up this one.
-            current.update(next='wait', why='face_unavailable')
+            broken = self.problems[self.active]['error'] == 'tool_error'
+            current.update(next='wait', why='tool_error' if broken else 'face_unavailable')
             if op == 'turn':
-                current['steps'] = ['The face on the wrist did not answer. Do not write this turn.']
+                current['steps'] = [('This tool failed while it read the face on the wrist.' if broken else
+                                     'The relay of the face on the wrist could not be read from here. This says nothing about the watch.')
+                                    + ' Do not write this turn. problems has the reason: when the user asks, give it as it is written.']
         if op == 'turn' and current['next'] != 'wait':  # Nothing is written while waiting, so nothing is spent on it.
             kit = self.kits[self.active]
             current['today'] = current_facts(kit.zone(kit.load_settings().get('timezone', '+00:00')))

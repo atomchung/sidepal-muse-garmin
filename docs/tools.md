@@ -48,12 +48,13 @@ Muse 用一個單檔工具 `WristTools.py` 操作使用者的所有錶面。中�
 
 | 欄位 | 內容 |
 |---|---|
-| `next`、`why` | `next` 為 `process_results`、`perform`、`speak`、`ready` 或 `wait`。`why` 為 `results_pending`、`mood_due`、`message_due`、`reply_due`、`ready`、`message_waiting`、`message_open`、`quiet_hours`、`state_unknown`、`face_unavailable` |
+| `next`、`why` | `next` 為 `process_results`、`perform`、`speak`、`ready` 或 `wait`。`why` 為 `results_pending`、`mood_due`、`message_due`、`reply_due`、`ready`、`message_waiting`、`message_open`、`quiet_hours`、`state_unknown`、`face_unavailable`（讀不到中轉，和手錶有沒有連線無關）、`tool_error`（工具自己出錯） |
 | `required` | 現在必須給的：`mood`、`message`、`reply` 或 null |
 | `steps` | 這個狀態下該做的事，短句 |
 | `active`、`faceChanged` | 戴著的錶面；剛換過時的前後兩款，否則為 null |
 | `inbox` | 各錶面待處理的回答或過期，以錶面名稱分組。只有 `answer.label` 是使用者的選擇 |
-| `unavailable`、`expired` | 這次連不上的錶面；配對已失效的錶面。沒戴著的錶面有問題不影響戴著的那款 |
+| `unavailable`、`expired` | 這次讀不到的錶面；配對已失效的錶面。沒戴著的錶面有問題不影響戴著的那款 |
+| `problems` | `unavailable` 裡每款錶面讀不到的原因：`error`，有的話加 `status` 與 `detail`。`network` 是連不出去或逾時，`http_403` 多半是執行環境擋住連線，`http_5xx` 與中轉回的錯誤碼是中轉的問題，`tool_error` 是工具的問題。讀取遇到斷線或 5xx 時已隔 1 秒重試過一次；逾時不重試 |
 | `history` | `next` 為 `speak` 或 `ready` 時才有。最近 60 則訊息，每則一行，見「歷史」 |
 | `today` | `next` 不是 `wait` 時才有。今天與昨天 18:00 之後記下的事，每件一行，最多 12 件，見「今天的事」 |
 | `greeting` | 使用者長按錶面後，可用來回應的 `requestId` |
