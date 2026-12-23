@@ -79,6 +79,8 @@ class WristController extends WristFace {
             if(answered>=0){return false;}
             var index=hitChoice(x,y);
             if(!shown){return false;}
+            // Holding the question itself puts it off. It waits behind the three dots.
+            if(index==-1 && remote && hitMore(x,y)){closeMore();WatchUi.requestUpdate();return true;}
             if(index<0){return index==-2 && remote && middlePress();}
             var online=remote;
             if(!choose(index)){return false;}

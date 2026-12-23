@@ -1,0 +1,403 @@
+"""One Muse, every face its user wears. wrist_pack.py puts this file after the core and the toolkit.
+
+A face is an entry of plain data: the address of its relay, its ref, and what it can show. HOME_ENTRY, written by
+the packer, is the face this tool came with. The others are fetched from their relays when the user adds or pairs
+them, so a new face needs no new tool.
+"""
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+ROOT = Path.home()/'.config'/'wrist-assistant'
+FOLDERS = {'wink-main': 'pacepal-wink', 'musewrist-main': 'muse-wrist'}  # Credentials from before this tool.
+OFFLINE = (OSError, ValueError, KeyError, TypeError)
+FETCH_LIMIT = 1 << 17
+REFRESH = 86400  # What a face can show is read again from its relay once a day.
+HOLD_ACTIVE = 900  # A face that was named by use or pair has this long to make its first visit.
+JUST_CHANGED = 900
+FACE_HINTS = {
+    'No face is paired here': 'Ask the user for the six digits on the watch and which face shows them, then run pair <face>.',
+    'Unknown face': 'Run faces for the names. A face that is not listed needs its relay address: run add <https address> first.',
+    'This face already has another address': 'Tell the user. Only when they confirm that its relay moved, delete its file under ~/.config/wrist-assistant/faces.',
+    'Read this watch face first': 'Run turn and write for the face it names. The user may have changed it.',
+    'Handle the results in inbox first': 'Run ack <id> for each result, then run turn again.'}
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+def request(url, method='GET', body=None, key=None):
+    headers = {'User-Agent': 'WristTools/1.0', 'Content-Type': 'application/json'}
+    if key:
+        headers['Authorization'] = 'Bearer '+key
+    data = None if body is None else json.dumps(body).encode()
+    with build_opener(NoRedirect).open(Request(url, method=method, headers=headers, data=data), timeout=15) as response:
+        raw = response.read(FETCH_LIMIT+1)
+    require(len(raw) <= FETCH_LIMIT, 'Answer too long')
+    return json.loads(raw)
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def address(url):
+    """A relay's address without a path. Plain http only for a relay on this machine."""
+    url = url.strip().rstrip('/')
+    require(re.fullmatch(r'https://[A-Za-z0-9.-]+(:[0-9]+)?|http://127\.0\.0\.1:[0-9]+', url), 'Give the relay as https://host')
+    return url
+
+
+def face_client(entry):
+    """What the toolkit needs to reach one face: its relay, its folder and what it can show."""
+    ref = entry['ref']
+    HOME = Path.home()/'.config'/FOLDERS.get(ref, 'wrist-'+ref.removesuffix('-main'))
+    KEY = HOME/'agent'
+
+    def call(path, method='GET', body=None, auth=True):
+        return request(entry['url']+'/v1/muse'+path, method, body, KEY.read_text().strip() if auth else None)
+
+    def main(args):
+        """Redeem the six digits on standard input. The old credential stays until they work."""
+        require(args == ['pair'], 'Unknown operation')
+        code = sys.stdin.readline().strip().replace(' ', '')
+        require(re.fullmatch('[0-9]{6}', code), 'Give the six digits on standard input')
+        HOME.mkdir(parents=True, exist_ok=True, mode=0o700)
+        token = call('/link', 'POST', dict(code=code), False)['agentToken']
+        require(re.fullmatch('[a-zA-Z0-9_-]{43}', token), 'Unexpected credential')
+        write_file(KEY, token)
+        print(json.dumps(call('/interactions/context?conversationRef='+ref), ensure_ascii=False))
+
+    client = SimpleNamespace(BASE=entry['url']+'/v1/muse', HOME=HOME, KEY=KEY, REF=ref, call=call, main=main)
+    if entry.get('face'):
+        client.FACE = entry['face']
+    if entry.get('activities'):
+        client.CATALOG = dict(activities=entry['activities'])
+    return client
+
+
+def check_entry(entry):
+    """Refuse an answer from a relay that does not describe a face. Returns only the known fields."""
+    require(isinstance(entry, dict) and isinstance(entry.get('ref'), str), 'This relay does not describe a face')
+    known = {k: entry.get(k) for k in ('url', 'ref', 'face', 'activities', 'at') if entry.get(k)}
+    face = face_of(SimpleNamespace(REF=entry['ref'], **({'FACE': entry['face']} if entry.get('face') else {})))
+    if not face['moods']:
+        rows = entry.get('activities')
+        require(isinstance(rows, list) and rows and all(
+            isinstance(row, dict) and set(row) >= {'action', 'name', 'expression'} and isinstance(row['action'], str)
+            and NAME.fullmatch(row['action']) and isinstance(row['name'], str) and row['expression'] in EXPRESSIONS
+            for row in rows), 'This relay does not describe a face')
+        known['activities'] = [{k: row[k] for k in ('action', 'name', 'expression')} for row in rows]
+    return known
+
+
+def label_of(entry):
+    face = entry.get('face') or face_of(SimpleNamespace(REF=entry['ref']))
+    return face.get('label', face['target'])
+
+
+def name_of(entry):
+    return (entry.get('face') or face_of(SimpleNamespace(REF=entry['ref'])))['target'].lower()
+
+
+def write_file(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, delete=False) as handle:
+        handle.write(text)
+    os.replace(handle.name, path)
+
+
+def stored(path):
+    try:
+        value = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def entries():
+    """Every face this tool can drive, by name: the one it came with and those added since."""
+    found = {name_of(HOME_ENTRY): HOME_ENTRY}
+    for path in sorted((ROOT/'faces').glob('*.json')):
+        try:
+            entry = check_entry(stored(path))
+            found[name_of(entry)] = entry
+        except OFFLINE:
+            continue  # Written by another version. Adding the face again repairs it.
+    return found
+
+
+def add(url):
+    """Read what a relay's face can show and remember it. Returns the face's name."""
+    url = address(url)
+    entry = check_entry(dict(request(url+'/face.json'), url=url, at=int(time.time())))
+    name = name_of(entry)
+    old = entries().get(name)
+    require(old is None or old['url'] == url, 'This face already has another address')
+    write_file(ROOT/'faces'/(name+'.json'), json.dumps(entry, ensure_ascii=False))
+    return name
+
+
+def directory():
+    """The faces offered beside the one this tool came with, as name: label and url. Empty when it cannot be read."""
+    try:
+        rows = request(HOME_ENTRY['url']+'/faces.json')
+        return {name: dict(label=str(row['label']), url=address(row['url'])) for name, row in rows.items()}
+    except OFFLINE+(AttributeError,):
+        return {}
+
+
+def refresh(name, entry):
+    """Pick up what a face learned since yesterday. A relay that does not answer changes nothing."""
+    if entry.get('at', 0) < time.time()-REFRESH:
+        try:
+            require(add(entry['url']) == name, 'Another face')
+        except OFFLINE:
+            return False
+        return True
+    return False
+
+
+class Faces:
+    """The user's faces and which one is on the wrist."""
+
+    def __init__(self):
+        self.load()
+
+    def load(self):
+        self.entries = entries()
+        self.kits = {name: toolkit(face_client(entry)) for name, entry in self.entries.items()}
+        for name, kit in self.kits.items():
+            kit.client.elsewhere = lambda name=name: [row for other, k in self.kits.items() if other != name
+                                                      for row in k.kept().values()]
+        self.paired = [name for name, kit in self.kits.items() if kit.client.KEY.is_file()]
+        self.state = stored(ROOT/'active.json')
+        self.active = self.state.get('active') if self.state.get('active') in self.paired else None
+        self.rows, self.missing, self.expired = {}, [], []
+        self.share_settings()
+
+    def share_settings(self):
+        """Quiet hours belong to the user, so every face follows the same ones."""
+        settings = next((s for s in (self.kits[name].run('settings') for name in self.paired) if s), None)
+        for name in self.paired if settings else ():
+            if self.kits[name].run('settings') != settings:
+                self.kits[name].run('settings', settings)
+
+    def remember(self, **changes):
+        self.state.update(changes)
+        write_file(ROOT/'active.json', json.dumps(self.state))
+
+    def name(self, name, previous=None):
+        """The user said which face is on, so its next visit is awaited before visits decide again."""
+        now = int(time.time())
+        self.choose(name, now, previous=previous, hold=now+HOLD_ACTIVE, held=(self.state.get('seen') or {}).get(name, 0))
+
+    def choose(self, name, now, **changes):
+        self.active = name
+        self.remember(active=name, since=now, **changes)
+
+    def look(self):
+        """Read every paired face's results and settle which face is on the wrist. Only the face on
+        display fetches from its relay, so the latest visit wins. A face whose pairing has expired no longer
+        counts; with no other face left the refusal is the answer."""
+        require(self.paired, 'No face is paired here')
+        now, seen = int(time.time()), dict(self.state.get('seen') or {})
+        self.rows, self.missing, refused = {}, [], {}
+        for name in self.paired:
+            try:
+                answer = self.kits[name].run('results')
+                require(isinstance(answer['results'], list), 'Invalid results')
+                self.rows[name] = answer['results']
+                if type(answer.get('watchSeenAt')) is int:
+                    seen[name] = answer['watchSeenAt']
+            except OFFLINE as error:
+                if isinstance(error, HTTPError) and error.code == 401:
+                    refused[name] = error
+                else:
+                    self.missing.append(name)
+        self.expired = list(refused)
+        able = [name for name in self.paired if name not in refused]
+        if not able:
+            raise refused.get(self.active) or refused[self.paired[0]]
+        if seen != self.state.get('seen'):
+            self.remember(seen=seen)
+        latest = max(able, key=lambda name: (seen.get(name, 0), name == self.active))
+        if self.active not in able:
+            self.choose(latest, now, previous=None)
+        elif seen.get(latest, 0) > seen.get(self.active, 0) and not (
+                now < self.state.get('hold', 0) and seen.get(self.active, 0) == self.state.get('held', 0)):
+            self.choose(latest, now, previous=self.active)
+
+    def changed(self):
+        """The change the watch reported a moment ago, or None."""
+        since, previous = self.state.get('since', 0), self.state.get('previous')
+        if previous not in self.entries or time.time()-since >= JUST_CHANGED:
+            return None
+        return dict({'from': label_of(self.entries[previous]), 'to': label_of(self.entries[self.active])}, at=since)
+
+    def collect(self, op='observe'):
+        """Run observe or turn on the face on the wrist and add the other faces' pending results."""
+        inbox, missing = {}, [name for name in self.missing if name != self.active]
+        try:
+            current = self.kits[self.active].run(op)
+        except OFFLINE:
+            current = dict(target=self.active, next='wait', results=[])
+            missing.append(self.active)
+        for name in self.paired:
+            rows = current['results'] if name == self.active else self.rows.get(name)
+            if rows:
+                inbox[name] = rows
+                if op == 'turn' and name != self.active:
+                    self.kits[name].log_results(rows)
+        current.update(active=self.active, faceChanged=self.changed(), inbox=inbox, unavailable=missing, expired=self.expired)
+        if op == 'turn':  # One journal view across faces, the latest eight entries.
+            merged = [row for kit in self.kits.values() for row in kit.recent(0)]
+            current['recent'] = sorted(merged, key=lambda row: row.get('at', 0))[-8:]
+        if inbox:
+            current.update(next='process_results', why='results_pending')
+            if op == 'turn':
+                current['steps'] = ["inbox lists results by face. Each is the user's choice (answer.label) or an expiry; an expiry or no answer is not a choice.",
+                                    'Handle each once, then run ack <id> for it.', 'Run turn again before writing to the watch.']
+        elif self.active in missing:  # Another face that does not answer never holds up this one.
+            current.update(next='wait', why='face_unavailable')
+            if op == 'turn':
+                current['steps'] = ['The face on the wrist did not answer. Do not write this turn.']
+        if op == 'turn' and current['faceChanged']:
+            current['steps'] = ['The user has just changed the watch face from {from} to {to}. You are the same on both; go on from there.'.format(
+                **current['faceChanged'])]+current['steps']
+        return current
+
+    def hook(self):
+        """One line per new event, nothing otherwise, so the hook wakes Muse only for news."""
+        if not self.paired:
+            return None
+        kit = self.kits[self.paired[0]]
+        quiet = kit.quiet_status(None)
+        if quiet and quiet['active']:
+            return None
+        try:
+            self.look()
+        except HTTPError:
+            return None  # Every pairing has expired. turn says so.
+        events = [name+':'+key for name, rows in self.rows.items() if name != self.active for key in kit.answered(rows)]
+        try:
+            events += [self.active+':'+key for key in self.kits[self.active].hook_events()]
+        except OFFLINE:
+            self.missing.append(self.active)  # The next minute tries again.
+        if self.changed():
+            events.append(self.active+':on-'+str(self.state['since']))
+        fresh = kit.fresh_events(ROOT/'hook-signalled.json', sorted(events), self.missing)
+        return dict(wake=fresh, next='Run turn and follow its steps.') if fresh else None
+
+    def pair(self, name):
+        if name not in self.entries:
+            offered = directory()
+            require(name in offered and add(offered[name]['url']) == name, 'Unknown face')
+            self.load()
+        kit = self.kits[name]
+        kit.pair()
+        # This face's signalled events belong to the watch that was paired before.
+        kit.fresh_events(ROOT/'hook-signalled.json', [], [other for other in self.kits if other != name])
+        self.load()
+        self.remember(seen={k: v for k, v in (self.state.get('seen') or {}).items() if k != name})
+        # The digits came from the watch, so this face is on the wrist before its first fetch.
+        self.name(name, previous=self.active if self.active != name else None)
+
+    def owner(self, item):
+        """The face a result came from."""
+        self.look()
+        return next((name for name, rows in self.rows.items() if any(row.get('id') == item for row in rows)), self.active)
+
+    def listed(self):
+        offered = directory()
+        return dict(active=self.active,
+                    faces={name: dict(label=label_of(entry), paired=name in self.paired) for name, entry in self.entries.items()},
+                    available={name: row['label'] for name, row in offered.items() if name not in self.entries})
+
+
+def route(args):
+    require(args, 'Expected turn, hook, faces, pair, catalog, preview, history, skip, settings or a message')
+    op, *rest = args
+    faces = Faces()
+    if op == 'faces' and not rest:
+        return faces.listed()
+    if op == 'hook' and not rest:
+        return faces.hook()
+    if op == 'add' and len(rest) == 1:
+        name = add(rest[0])
+        kit = Faces().kits[name]
+        paired = kit.client.KEY.is_file()
+        try:
+            paired and kit.run('results')
+        except HTTPError as error:
+            paired = error.code != 401
+        except OFFLINE:
+            pass  # Unknown until the relay answers.
+        return dict(added=name, paired=paired, next='Run turn.' if paired else 'Run pair {} with the six digits on the watch.'.format(name))
+    if op == 'pair' and len(rest) == 1:
+        return faces.pair(rest[0])
+    require(faces.paired or op in ('catalog', 'preview'), 'No face is paired here')
+    if op == 'settings' and rest in ([], ['set']):
+        kits = [faces.kits[name] for name in faces.paired]
+        if not rest:
+            return kits[0].run('settings')
+        fields = json.load(sys.stdin)
+        return [kit.run('settings', fields) for kit in kits][0]
+    if op == 'use' and len(rest) == 1:
+        require(rest[0] in faces.paired, 'Unknown face')
+        faces.name(rest[0])
+        return dict(active=faces.active)
+    if op in ('get', 'ack') and len(rest) == 1:
+        return faces.kits[faces.owner(rest[0])].run(op, item=rest[0])
+    if op in ('turn', 'observe') and not rest:
+        faces.look()
+        if op == 'turn' and refresh(faces.active, faces.entries[faces.active]):
+            faces = Faces()
+            faces.look()
+        if op == 'turn':
+            faces.remember(read=faces.active)
+        return faces.collect(op)
+    if faces.active is None and faces.paired:
+        faces.look()
+    name = faces.active or name_of(HOME_ENTRY)
+    kit = faces.kits[name]
+    if op == 'catalog' and not rest:
+        return kit.run(op)
+    if op == 'history' and len(rest) <= 1:
+        return kit.run(op, item=rest[0] if rest else None)
+    if op == 'preview' and len(rest) == 1:
+        _, body = kit.build(rest[0], json.load(sys.stdin))
+        return dict(target=kit.run('catalog')['target'], sent=False, preview=body)
+    require(not rest and op in WRITE+('skip',), 'Unknown operation')
+    fields = json.load(sys.stdin)
+    if op in WRITE:
+        kit.build(op, fields)
+    faces.look()
+    require(faces.state.get('read') == faces.active, 'Read this watch face first')
+    seen = faces.collect()
+    require(not seen['inbox'], 'Handle the results in inbox first')
+    require(op == 'skip' or seen['next'] in ('ready', 'perform', 'speak'), 'Run turn again before sending ('+str(seen.get('why'))+')')
+    return kit.run(op, fields)
+
+
+if __name__ == '__main__':
+    os.umask(0o077)
+    try:
+        ROOT.mkdir(parents=True, exist_ok=True)
+        with (ROOT/'lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            result = route(sys.argv[1:])
+            if result is not None:
+                print(json.dumps(result, ensure_ascii=False))
+    except Exception as e:
+        info = toolkit(face_client(HOME_ENTRY)).explain(e)
+        message = str(e)
+        if isinstance(e, ValueError) and (message in FACE_HINTS or message.startswith('Run turn again')):
+            info['next'] = FACE_HINTS.get(message, 'Run turn and follow its steps.')
+        if message == 'No face is paired here':
+            info['error'] = 'not_paired'
+        sys.exit(json.dumps(info, ensure_ascii=False))

@@ -1,23 +1,40 @@
-# Wrist Core
+# Sidepal
+
+Let Meta Muse live on your Garmin watch face: it acts, talks and asks you things, and you answer with a long press. Unofficial, not affiliated with Meta or Garmin.
 
 ## 這是什麼
 
-讓 Meta Muse 操作 Garmin 錶面的共用核心：Wrist/1 決策規則與 Muse 工具指令（Python）、錶端共用模組（Monkey C）、一個 Muse 排程投遞多個錶面的路由，以及規格文件。PacePal Wink、MuseWrist Jolly 與之後的錶面從這裡同步共用檔；造型、熱區、角色反應與中轉部署由各錶面維護。
+讓 Meta Muse 住進 Garmin 錶面。它會用角色演出心情、說話、問問題，你在手錶上長按回答。第一款錶面是金魚，還在私人 Beta，尚未在 Connect IQ 商店公開。非官方專案，與 Meta、Garmin 無關。
 
 ## 給誰用
 
-開發錶面的人與 agent。Muse 使用各錶面打包出的單檔工具，不直接讀這個 repo。
+- **戴錶的人**：把下面的開始訊息貼給你的 Muse，它會照 [SKILL.md](SKILL.md) 安裝，再問你手錶上的六位配對碼。
+- **做錶面的人**：從 [接入新錶面](docs/new-face.md) 開始。
 
-這裡沒有可以直接安裝的錶面，也沒有角色圖與中轉服務。Wink 與 Jolly 的錶面和中轉目前沒有公開，所以路由的建置與往返測試要有它們的程式碼才能跑；單元測試與控制器檢查可以單獨執行。非官方專案，與 Meta、Garmin 無關。
+## 開始
+
+1. 把手錶的錶面換成 Sidepal。
+2. 把這段貼給 Muse：
+
+```text
+請用 Git 下載 Sidepal，照裡面的 SKILL.md 和我的 Garmin 手錶配對，並設定排程，讓你能在手錶上跟我說話。需要手錶上的六位數字時再問我。 https://github.com/atomchung/sidepal-muse-garmin
+```
+
+3. 在手錶上長按金魚的泡泡，選「好啊」，把六位數字告訴 Muse。
+
+Muse 第一次連 GitHub 和 Sidepal 的中轉服務時會各問一次，選「這個網站一律允許」。訊息經過中轉服務傳到手錶，錶面不會把心率、步數等健康資料傳給 Muse。
 
 ## 內容
 
 | 路徑 | 內容 |
 |---|---|
-| `python/` | `wrist_core.py` 決策規則、`wrist_tools.py` Muse 工具指令、測試 |
+| `SKILL.md` | 給 Muse 的安裝與每輪說明 |
+| `scripts/sidepal.py` | Muse 執行的單檔工具，由 `python/` 打包產生，不要手改 |
+| `python/` | `wrist_core.py` 決策規則、`wrist_tools.py` 單款錶面的指令、`wrist_faces.py` 多款錶面與自動切換、`wrist_pack.py` 打包成單檔、測試 |
 | `watch/` | `WristController.mc`、`WristInteraction.mc`、`Sync.mc`、`tests/Delivery.mc` |
 | `tools/check-controller.cjs` | 在 Garmin 執行環境外測控制器 |
-| `assistant/` | 一個 Muse 排程投遞多個錶面的路由 |
+| `relay/` | 新錶面共用的 Cloudflare Worker 中轉、產生設定的 `build.py`、與 Python 中轉逐一比對的 `test.py` |
+| `assistant/` | 三款錶面一起的往返測試與範例錶面 |
 | `docs/` | 接入新錶面（`new-face.md`）、角色表情規範（`expression-spec.md`）、工具指令（`tools.md`）、整合說明（`integration.md`） |
 
 ## 錶面怎麼同步
@@ -34,7 +51,13 @@ python3 -B <同步腳本> --repo ../wrist-core --revision <commit>
 
 ## 給 Muse 的工具
 
-`python3 -B assistant/build.py private/assistant/WristTools.py ../pacepal-wink ../musewrist` 建出路由版工具，可以列任意幾款錶面，旁邊寫出填好校驗碼的 `Muse.txt`。`private/` 不進版本庫。指令見 [docs/tools.md](docs/tools.md)。
+`scripts/sidepal.py` 一份就能操作使用者的每款錶面，並自己判斷目前戴哪款。它內建金魚，其他錶面從中轉讀取。指令見 [docs/tools.md](docs/tools.md)。改了 `python/` 或金魚的能力後重新產生：
+
+```sh
+python3 -B python/wrist_pack.py scripts/sidepal.py https://muse-interaction-test-e2e-test.up.railway.app
+```
+
+這裡沒有錶面原始碼與角色圖，所以多錶面往返測試要有錶面的程式碼才能跑；單元測試與控制器檢查可以單獨執行。
 
 ## 驗收
 
@@ -45,14 +68,13 @@ python3 -B -m unittest discover -s python
 node tools/check-controller.cjs
 ```
 
-路由要有兩款以上錶面的程式碼：
+多錶面往返測試要有兩款以上錶面的程式碼，見 [assistant/README.md](assistant/README.md)：
 
 ```sh
 python3 -B assistant/sample_face.py ../pacepal-wink private/test/sample
-python3 -B assistant/build.py private/test/WristTools.py ../pacepal-wink ../musewrist private/test/sample
-python3 -B assistant/test.py private/test/WristTools.py ../pacepal-wink ../musewrist private/test/sample
+python3 -B assistant/test.py ../pacepal-wink ../musewrist private/test/sample
 ```
 
 ## 授權
 
-程式碼與文件採 [MIT](LICENSE)。
+程式碼與文件採 [MIT](LICENSE)。錶面與角色圖不在本 repo，也不在授權範圍內。

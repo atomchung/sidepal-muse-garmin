@@ -36,7 +36,7 @@ STATUS_HINTS = {401: HINTS['unauthorized'], 404: 'Run turn; that item or route d
                 409: 'The relay state changed. Run turn before writing again.', 410: 'That item is gone. Run turn.',
                 422: 'The relay rejected the content. Check it with preview and the options from turn.',
                 429: HINTS['question_frequency_limit'], 503: HINTS['storage_unavailable']}
-from wrist_core import PROTOCOL, COMMON_LIMITS, WRITE, SPOKEN, CHECK_GAP, MESSAGE_GAP, LEVEL, WINK, face_of, pair_keys, abilities, unsupported, check_hold, available_gestures, next_step, next_reason, required_action, satisfies, MOOD_MINIMUM, resolve_gesture, stage_seconds, display_profile, dialogue, greeting_offer, quiet_window, in_quiet
+from wrist_core import PROTOCOL, COMMON_LIMITS, WRITE, SPOKEN, CHECK_GAP, MESSAGE_GAP, LEVEL, face_of, pair_keys, abilities, unsupported, check_hold, available_gestures, next_step, next_reason, required_action, satisfies, MOOD_MINIMUM, resolve_gesture, stage_seconds, display_profile, dialogue, greeting_offer, quiet_window, in_quiet
 
 
 def require(ok, message):
@@ -74,24 +74,6 @@ def has_moods():
     return face_data()['moods']
 
 
-# The packer can include an optional private watch profile. Only the
-# selected profile binds to a credential. No endpoint is accepted on stdin.
-JOLLY_PROFILE = None
-
-
-def select(name):
-    if name == 'wink':
-        require(client.REF == 'wink-main', 'Wink unavailable')
-        return
-    require(name == 'jolly' and JOLLY_PROFILE and client.REF == 'wink-main',
-            'Profile unavailable')
-    from pathlib import Path
-    client.BASE, client.CATALOG = JOLLY_PROFILE
-    client.REF = 'musewrist-main'
-    client.HOME = Path.home()/'.config'/'muse-wrist'
-    client.KEY = client.HOME/'agent'
-
-
 def profile():
     """What this face can show, for the catalog and for checking a write."""
     face=face_data()
@@ -100,7 +82,8 @@ def profile():
     if not face['moods']:
         actions = client.CATALOG['activities']
         return dict(target=target, display=display, activities={a['action']:a['name'] for a in actions},
-                    independentExpression=False, continuousLook=True, durationControl=False,
+                    independentExpression=bool(face.get('expressions')), expressions=face.get('expressions',()),
+                    expressionScope=face.get('expressionScope'), continuousLook=True, durationControl=False,
                     limits='Traditional Chinese, '+limits)
     pose='/'.join(sorted(pair_keys(face),reverse=True))
     advanced=dict(stages='act only, 1..6 explicit {}/duration, total <=86400s, plays in order'.format(pose),
@@ -153,10 +136,10 @@ def build(op, fields):
         check_supported(abilities(LEVEL,face),fields)
         return '/interactions/express',dict(fields,conversationRef=client.REF)
     allowed={'requestId','action'}
+    if face.get('expressions'):
+        allowed.add('expression')
     if moods:
         allowed.update(('duration','look','hold'))
-        if face.get('expressions'):
-            allowed.add('expression')
     allowed.update(('text','choices','replies','reactions'))
     if 'duration' not in fields:
         allowed.add('more')
@@ -174,14 +157,16 @@ def build(op, fields):
         if 'hold' in fields:
             check_hold(fields['hold'],face)
         check_supported(abilities(LEVEL,face),fields)
+    elif len(fields.get('choices',()))==1:
+        check_supported(abilities(LEVEL,face),dict(choices=fields['choices']))
     body=dict(fields,conversationRef=client.REF)
     if not moods:
+        activity=dict(expression='smile')  # Required protocol field. No action preserves live outfit.
         if 'action' in fields:
             activity=next((a for a in client.CATALOG['activities'] if a['action']==fields['action']),None)
             require(activity,'Unknown activity, check catalog')
-            body['expression']=activity['expression']
-        else:
-            body['expression']='smile'  # Required protocol field. No action preserves live outfit.
+        require('expression' not in fields or fields['expression'] in face['expressions'],'Unknown expression, check catalog')
+        body.setdefault('expression',activity['expression'])
     elif 'duration' in fields:
         require(('expression' in fields or 'action' in fields) and type(fields['duration']) is int
                 and 1<=fields['duration']<=86400,'Invalid performance duration')
@@ -278,15 +263,21 @@ def recent(limit=RECENT):
     return rows[-limit:] if limit else rows
 
 
+def kept():
+    """The messages this folder remembers, by id, without asking the relay."""
+    rows = {row['id']: {k: row[k] for k in ('id', 'at', 'text', 'choices') if k in row} for row in recent(0)
+            if row.get('op') in WRITE and row.get('id') and row.get('text') and 'error' not in row}
+    rows.update((row['id'], row) for row in saved('history.jsonl'))
+    return rows
+
+
 def messages():
     """Every message sent to the user's watch, oldest first, with what became of it.
 
     The relay knows what the watch showed and what the user picked, but forgets a pairing once a
     new one replaces it. The copy here outlives new pairings and new versions of this tool."""
     with alone():
-        rows = {row['id']: {k: row[k] for k in ('id', 'at', 'text', 'choices') if k in row} for row in recent(0)
-                if row.get('op') in WRITE and row.get('id') and row.get('text') and 'error' not in row}
-        rows.update((row['id'], row) for row in saved('history.jsonl'))
+        rows = kept()
         # Displays and answers can reach the relay long after the message did.
         after = max([row['at'] for row in rows.values() if 'shown' in row], default=0)-86400
         try:
@@ -306,6 +297,8 @@ def outcome(row):
         return '→ '+row['answer']
     if 'shown' not in row:
         return ''
+    if row.get('read'):
+        return '(seen)'
     if row['shown']:
         return '(shown, not tapped)' if row.get('choices') else '(shown)'
     return '(waiting)' if row.get('open') else '(not shown)'
@@ -313,7 +306,8 @@ def outcome(row):
 
 HISTORY_KEY = ('time, text, [options], then what became of that message: → the option the user picked. (shown, not tapped): displayed, no '
                'option picked; the topic may not interest the user, or they were busy, so conclude only from several of one kind. '
-               '(shown): displayed; it had no options, so there was no way to answer and it says nothing. (not shown): never displayed; it may '
+               '(seen): the user held the line on the watch to say they have read it. It is no question and no opinion; go on from it or leave it. '
+               '(shown): displayed; the user did nothing with it, which says nothing. (not shown): never displayed; it may '
                'not have reached the watch, and it says nothing. (waiting): not displayed yet. Everything except the picked option is what you wrote.')
 
 
@@ -323,7 +317,8 @@ def history(day=None):
     from datetime import datetime
     name = load_settings().get('timezone', '+00:00')
     where, rows = zone(name), []
-    for row in messages():
+    # Muse is one voice on every face, so the lines it wrote on the user's other faces count too.
+    for row in sorted(messages()+getattr(client, 'elsewhere', list)(), key=lambda row: row['at']):
         local = datetime.fromtimestamp(row['at'], where)
         if day is None or local.strftime('%Y-%m-%d') <= day:
             options = '[{}]'.format('/'.join(row['choices'])) if row.get('choices') else ''
@@ -405,7 +400,7 @@ def options(can, required=None):
     While a mood or scene is required, only the entries that provide it are offered."""
     face,current=face_data(),profile()
     limits=current['display']['toolLimits']
-    shows=can.get('shows') or abilities(LEVEL,WINK if not face['moods'] else face)
+    shows=can.get('shows') or abilities(LEVEL,face)
     names='<one of: {}>'.format
     gestures=list(available_gestures(face,current['activities']))
     rid='<new unique requestId>'
@@ -491,7 +486,7 @@ REQUIRED_WHY=dict(mood='The watch has no mood, or it ends within 10 minutes.',
                   reply='The user picked an option on the watch and you have not answered there yet.')
 BEFORE_WRITING=['Read history first. Do not repeat a line from it. Asking an unanswered question again is up to you and is no repeat; use a new requestId.',
                 'Shown but not tapped can mean that the topic does not interest the user, or that they were busy: conclude only from several '
-                'of one kind, and keep it as your observation. Not shown, and a line without options, say nothing. Never blame the user or press for an answer.']
+                'of one kind, and keep it as your observation. Not shown, and a line that was only shown, say nothing. Never blame the user or press for an answer.']
 
 
 def steps(seen):
@@ -615,31 +610,28 @@ def check_due():
         return True
 
 
-def hook_events(active=True):
-    """What a polling hook should wake Muse for on this face: unhandled results and, on the face
-    that receives messages, a current greeting and whatever the character needs now. With moods also a
-    check every CHECK_GAP. There only an answer is news; an expiry waits for the check. In quiet
-    hours nothing is news and the relay is not even asked."""
-    if not active:
-        rows=read('results')['results']
-        require(isinstance(rows,list),'Invalid results')
-        return [str(row['id']) for row in rows if isinstance(row,dict) and 'id' in row]
-    moods=has_moods()
-    quiet=quiet_status(None) if moods else None
+def answered(rows):
+    """The results that are news at once: what the user picked. An expiry waits for the next check."""
+    require(isinstance(rows,list),'Invalid results')
+    return [str(row['id']) for row in rows if isinstance(row,dict) and 'id' in row and row.get('answer')]
+
+
+def hook_events():
+    """What a polling hook should wake Muse for on this face: an answer, a current greeting, whatever the
+    character needs now, and a check every CHECK_GAP. In quiet hours nothing is news and the relay is not
+    even asked."""
+    quiet=quiet_status(None)
     if quiet and quiet['active']:
         return []
     seen=observe()
-    keys,rows=[],seen['results']
-    require(isinstance(rows,list),'Invalid results')
-    if moods:
-        rows=[row for row in rows if isinstance(row,dict) and row.get('answer')]
-        if check_due():
-            keys.append('check_due')
+    keys=answered(seen['results'])
+    if check_due():
+        keys.append('check_due')
     if seen['greeting']:
         keys.append(seen['greeting']['requestId'])
     if seen['required']:
         keys.append(seen['required']+'_due')
-    return keys+[str(row['id']) for row in rows if isinstance(row,dict) and 'id' in row]
+    return keys
 
 
 def fresh_events(path, events, missing=()):
@@ -705,6 +697,8 @@ def explain(exc):
             pass
         retry = exc.headers.get('Retry-After') if exc.headers else None
         exc.close()
+        if exc.code == 401:
+            code = 'unauthorized'  # Whatever a relay calls it, the pairing is gone.
         info = dict(error=code if isinstance(code, str) else 'http_'+str(exc.code), status=exc.code)
         if isinstance(allowed, list):
             info['allowed'] = allowed
@@ -780,10 +774,6 @@ def run(op, fields=None, item=None):
 def cli(args):
     os.umask(0o077)
     try:
-        if args[:1] == ['--target']:
-            require(len(args)>=3,'Specify target and operation')
-            select(args[1])
-            args=args[2:]
         require(args,'Try turn or catalog')
         op=args[0]
         if op=='pair' and len(args)==1:

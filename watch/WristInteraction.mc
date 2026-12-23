@@ -102,7 +102,8 @@ class WristFace extends WatchUi.WatchFace {
     function closeRemote(){
         if(viewId!=null){
             wristTrace("hidden",0);
-            queueEvent(cue["id"],"view",{"viewId"=>viewId,"state"=>"hidden"});
+            if(taken){queueRead(cue["id"],viewId);}
+            else{queueEvent(cue["id"],"view",{"viewId"=>viewId,"state"=>"hidden"});}
             var cached=readKey("inbox");
             if(cached!=null && cue["id"].equals(cached["id"]) && (cue["choices"]==null || Time.now().value()>=cue["expiresAt"])){
                 dropKey("inbox");
@@ -111,6 +112,18 @@ class WristFace extends WatchUi.WatchFace {
             schedule();
         }
         clearCue();
+    }
+    // The wearer held a line without choices: they have read it, now or on a second look. It does
+    // not come back.
+    var taken=false;
+    function takeLine(){
+        if(remote){taken=true;closeRemote();taken=false;}
+        else{
+            var id=cue["id"];var view=cue["view"];
+            clearCue();
+            if(view!=null){queueRead(id,view);schedule();}
+        }
+        dropKey("lastText");recall=false;
     }
     function hasMore(){return pending || recall;}
     // A message may carry a longer note. Holding its bubble opens the note, holding again
@@ -177,12 +190,13 @@ class WristFace extends WatchUi.WatchFace {
     }
     function markShown(){
         if(!remote || viewId!=null){return;}
+        viewId=uid();
         // Save the original expiry before a view receipt shortens the relay window.
         if(cue["choices"]==null && cue["text"]!=null){
+            cue["view"]=viewId;
             saveKey("lastText",cue);
             saveKey("closedId",cue["id"]);
         }else{dropKey("lastText");}
-        viewId=uid();
         var n=readKey("count");
         if(n==null){n=0;}
         saveKey("count",n+1);

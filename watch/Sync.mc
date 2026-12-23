@@ -45,6 +45,13 @@ function queueEvent(id,op,body){
     // When it happened. A choice keeps this local; a view reports it, since it may arrive much later.
     queue.add([id,op,body,Time.now().value()]);saveKey("events",queue);
 }
+// The wearer held the line to say they have read it. It travels with the end of that display.
+function queueRead(id,viewId){
+    if(!syncEnabled()){return;}
+    queueEvent(id,"view",{"viewId"=>viewId,"state"=>"hidden"});
+    var queue=readKey("events");
+    queue[queue.size()-1].add(true);saveKey("events",queue);
+}
 (:background)
 class Sync extends System.ServiceDelegate {
     var op="",sent,ran=0,greeting=null,device=null;
@@ -88,7 +95,7 @@ class Sync extends System.ServiceDelegate {
                     if(events[i][1].equals("choice")){sent=events[i];break;}
                 }
                 op=sent[1];body=sent[2];
-                path+="/"+sent[0]+"/"+op;if(op.equals("view")){path+="?surface=face";if(sent.size()>3){path+="&at="+sent[3];}}verb=Communications.HTTP_REQUEST_METHOD_PUT;
+                path+="/"+sent[0]+"/"+op;if(op.equals("view")){path+="?surface=face";if(sent.size()>3){path+="&at="+sent[3];}if(sent.size()>4){path+="&read=1";}}verb=Communications.HTTP_REQUEST_METHOD_PUT;
             }else{
                 var cached=readKey("inbox");
                 if(cached!=null && cached["expiresAt"]<=Time.now().value()){dropKey("inbox");}

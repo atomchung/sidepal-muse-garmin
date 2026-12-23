@@ -70,7 +70,8 @@ class CoreTests(unittest.TestCase):
         for gesture in WINK['gestures'].values():
             self.assertIsNone(unsupported(least, gesture))
         line = dict(text='Found it', choices=['Go on'])
-        self.assertEqual((unsupported(least, line), unsupported(full, line)), (('button', []), None))
+        self.assertEqual((unsupported(least, line), unsupported(full, line)), (('button', []), ('button', [])))
+        self.assertIsNone(unsupported(abilities(LEVEL, dict(WINK, button=True)), line))
         self.assertEqual(unsupported(least, dict(hold=[dict(action='feed', expression='smile')]))[0], 'action')
         self.assertEqual(unsupported(full, dict(stages=[dict(action='idle', expression=['smile'])]))[0], 'expression')
         self.assertEqual(display_profile(JOLLY)['toolLimits']['hold'], 0)

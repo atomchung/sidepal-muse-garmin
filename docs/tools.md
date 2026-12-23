@@ -1,6 +1,6 @@
 # Wrist 工具指令
 
-Muse 用一個單檔工具操作錶面：只用金魚時是 `WinkTools.py`，只用 Jolly 時是 Jolly 的 `WristTools.py`，兩者都用時是本 repo `assistant/` 建出的路由版 `WristTools.py`。三者的指令相同，路由版多了選錶面的指令。所有輸出都是 JSON。
+Muse 用一個單檔工具 `WristTools.py` 操作使用者的所有錶面。中轉在 `/wrist_tools.py` 提供它，內建該中轉的錶面，其他錶面之後再加入，不用重裝工具。所有輸出都是 JSON。
 
 本文件的「有心情的錶面」指 `FACE` 的 `moods` 為 `True` 的錶面：Wink 與之後的新錶面。Jolly 沒有持續心情，只有場景。各錶面的字數、動作與功能寫在自己的 `FACE`，見 [接入新錶面](new-face.md)。
 
@@ -19,24 +19,38 @@ Muse 用一個單檔工具操作錶面：只用金魚時是 `WinkTools.py`，只
 | `results`／`get <ID>` | 待處理結果、單則狀態 | 否 |
 | `ack <ID>` | 處理完一個結果後確認 | 否 |
 | `settings`／`settings set` | 讀取或設定安靜時段 | 否 |
-| `pair` | 從標準輸入讀六位配對碼 | 否 |
+| `faces` | 列出已加入的錶面、有沒有配對、目前戴哪款（`active`），以及可以加入的錶面（`available`） | 否 |
+| `pair <錶面>` | 從標準輸入讀六位配對碼。`available` 裡的錶面會先自動加入。新碼成功才取代舊配對 | 否 |
+| `add <https 網址>` | 加入目錄裡沒有的錶面，例如自架的中轉。已有憑證時直接能用 | 否 |
+| `use <錶面>` | 手動指定戴哪款，等它連線後恢復自動判斷，最多等 15 分鐘。平常不需要 | 否 |
 
-`hook` 的事件有四種：新的結果、新的長按招呼、現在必須給的（`mood_due`、`message_due`、`reply_due`、`scene_due`）、每 15 分鐘一次的查看（`check_due`，只有 Wink）。前兩種只印一次；必須給的還沒給時每 5 分鐘再印一次，`scene_due` 每 30 分鐘。
+`hook` 的事件前面加錶面名稱，例如 `wink:check_due`，有五種：新的結果、新的長按招呼、換了錶面（`on-<時間>`）、現在必須給的（`mood_due`、`message_due`、`reply_due`、`scene_due`）、每 15 分鐘一次的查看（`check_due`）。前三種只印一次；必須給的還沒給時每 5 分鐘再印一次，`scene_due` 每 30 分鐘。招呼、必給與查看只看戴著的錶面，結果看所有錶面。
 
 - 查看從 Muse 上次執行 `turn`、`skip` 或送出內容起算，時間記在配對憑證旁的 `looked`。喚醒後沒有執行就 15 分鐘後再印。
-- 有心情的錶面只有使用者的回答會立刻喚醒，過期的題目等下次查看處理。安靜時段先在本機判斷，不連中轉也不印，期間的回答等時段結束。
+- 只有使用者的回答會立刻喚醒，過期的題目等下次查看處理。安靜時段先在本機判斷，不連中轉也不印，期間的回答等時段結束。
 - 有 hook 時不需要另外的決策排程。
 
-路由版另有 `faces`（列出已配對錶面與 active）、`use <錶面>`（切換投遞目的地）、`pair <錶面>`（已有憑證時拒絕；手錶重新配對後用 `pair <錶面> replace`）。路由版的 `hook` 事件加上錶面名稱，招呼與必給的動作只看 active 錶面，以及 `--target <錶面>` 指定單次指令的錶面。日常發送不用 `--target`，只送到 active 錶面。
+## 多款錶面
+
+一款錶面是一份純資料：中轉網址、`ref`，以及它會什麼。工具從中轉的 `/face.json` 讀，存在 `~/.config/wrist-assistant/faces/`，每天重讀一次，所以錶面學會新動作時不用重裝工具。
+
+- **戴著哪款**：只有顯示中的錶面會向自己的中轉取件。中轉在 `results` 回 `watchSeenAt`（最近一次取件的時間），工具每次讀取時選最新的那款。手錶約每 5 分鐘取件一次，換錶面後幾分鐘內就會跟上。依據是 FR570 47 mm 的實測，其他型號未驗。
+- **換錶面時**：`hook` 印出 `<錶面>:on-<時間>`，15 分鐘內 `turn` 帶 `faceChanged`（`from`、`to`、`at`）。Muse 在每款上是同一個角色，接著原本的話題說。
+- **剛配對時**：六位碼來自手錶，所以剛配對的錶面立刻當成戴著的那款。它第一次連線後恢復自動判斷，最多等 15 分鐘。
+- **不會送錯**：換過錶面後，要先對新的錶面執行 `turn` 才能寫入，否則回 `Read this watch face first`。
+- **共用**：安靜時段、歷史與行為紀錄。配對憑證、中轉與資料庫各自獨立。
+- **可以加入的錶面**：提供工具的中轉在 `/faces.json` 列出其他官方錶面的名稱、顯示名稱與網址。使用者說「配對水豚嚕嚕」加六位碼，Muse 執行 `pair lulu` 就完成。
 
 ## turn
 
 | 欄位 | 內容 |
 |---|---|
-| `next`、`why` | `next` 為 `process_results`、`perform`、`speak`、`ready` 或 `wait`。`why` 為 `results_pending`、`mood_due`、`scene_due`、`message_due`、`reply_due`、`ready`、`message_waiting`、`message_open`、`quiet_hours`、`state_unknown`；路由版另有 `face_unavailable` |
+| `next`、`why` | `next` 為 `process_results`、`perform`、`speak`、`ready` 或 `wait`。`why` 為 `results_pending`、`mood_due`、`scene_due`、`message_due`、`reply_due`、`ready`、`message_waiting`、`message_open`、`quiet_hours`、`state_unknown`、`face_unavailable` |
 | `required` | 現在必須給的：`mood`、`message`、`reply`（有心情的錶面）、`scene`（Jolly）或 null |
 | `steps` | 這個狀態下該做的事，短句 |
-| `results` | 回答或過期。只有 `answer.label` 是使用者的選擇 |
+| `active`、`faceChanged` | 戴著的錶面；剛換過時的前後兩款，否則為 null |
+| `inbox` | 各錶面待處理的回答或過期，以錶面名稱分組。只有 `answer.label` 是使用者的選擇 |
+| `unavailable`、`expired` | 這次連不上的錶面；配對已失效的錶面。沒戴著的錶面有問題不影響戴著的那款 |
 | `history` | 有心情的錶面，`next` 為 `speak` 或 `ready` 時才有。最近 500 則訊息，每則一行，見「歷史」 |
 | `greeting` | 使用者長按錶面後，可用來回應的 `requestId` |
 | `quiet` | 安靜時段、時區、中轉時鐘的當地時間與是否生效 |
@@ -44,18 +58,16 @@ Muse 用一個單檔工具操作錶面：只用金魚時是 `WinkTools.py`，只
 | `can` | `replies`、`reactions`：手錶最近一次同步回報的能力 |
 | `limits` | 這個錶面的文字與選項長度上限 |
 | `options` | 可直接改寫的 JSON：`say`、`ask`、`act`，能力許可時加 `ask_with_follow_up`；有心情的錶面加 `mood` 與 `scenes`，Jolly 加 `scene`。有獨立表情的錶面，`say`、`ask` 帶 `expression`。`next` 為 `perform` 或 `speak` 時只列能滿足 `required` 的項目 |
-| `recent` | 最近 8 筆行為紀錄 |
-
-路由版的 `turn` 另有 `active`、`inbox`（各錶面的結果）與 `unavailable`；`recent` 合併所有錶面。
+| `recent` | 所有錶面合併的最近 8 筆行為紀錄 |
 
 ## 每輪流程
 
 1. 跑 `turn`。
-2. 有結果時，按錶面與事件 ID 去重，在對話裡接話，再 `ack` 該 ID（路由版加 `--target` 來源錶面），然後重跑 `turn`。
+2. 有結果時，按事件 ID 去重，在對話裡接話，再 `ack` 該 ID（工具自己找來源錶面），然後重跑 `turn`。
 3. `next` 為 `perform` 時先給一個動作，再重跑 `turn`。做法見「必給的動作」。
 4. `next` 為 `speak` 時送一則 `say` 或 `ask`。`next` 為 `wait` 就不寫入。安靜時段仍可處理結果。
 5. `ready` 時可以沉默、`skip` 留下理由，或送一則：從 `options` 挑一個 JSON，替換所有 `<…>`，先 `preview`，再把完全相同的 JSON 交給同一個操作。含 `<…>` 的 JSON 會被拒絕。
-6. 每則新互動用新的 `requestId`（1–80 個英數或 `_ : -`）。重試沿用原 ID、原錶面與原內容。`accepted` 只代表中轉收件，`shown` 代表畫出，`hidden` 代表收起。
+6. 每則新互動用新的 `requestId`（1–80 個英數或 `_ : -`）。重試沿用原 ID 與原內容。`accepted` 只代表中轉收件，`shown` 代表畫出，`hidden` 代表收起。
 
 ## 必給的動作
 
@@ -80,7 +92,7 @@ Muse 用一個單檔工具操作錶面：只用金魚時是 `WinkTools.py`，只
 
 ## 歷史（有心情的錶面）
 
-每則一行：時間、文字、`[選項]`、結果。結果以這則訊息為準，有五種：`→ 選項`（點了）、`(shown, not tapped)`（顯示過沒點）、`(shown)`（顯示過，沒有選項）、`(not shown)`（沒有顯示過）、`(waiting)`（還在等第一次顯示）。顯示過但沒點，可以當成對話題不太感興趣的參考，同類累積幾次才算；沒有顯示過、沒有選項的都不算訊號。欄位 `key` 附說明，`older` 是沒列出的則數。
+每則一行：時間、文字、`[選項]`、結果。結果以這則訊息為準，有六種：`→ 選項`（點了）、`(seen)`（長按單句表示看到了）、`(shown, not tapped)`（顯示過沒點）、`(shown)`（顯示過，沒有選項）、`(not shown)`（沒有顯示過）、`(waiting)`（還在等第一次顯示）。顯示過但沒點，可以當成對話題不太感興趣的參考，同類累積幾次才算；沒有顯示過、沒有選項的都不算訊號。欄位 `key` 附說明，`older` 是沒列出的則數。
 
 紀錄存在配對憑證旁的 `history.jsonl`，不設上限。每次讀取都向中轉補上最近一天的變化，因為手錶可能晚很久才回報顯示。重新配對或更新工具都保留。
 
@@ -108,11 +120,15 @@ Muse 用一個單檔工具操作錶面：只用金魚時是 `WinkTools.py`，只
 
 ## 更多說明（有心情的錶面）
 
-say 與 ask 可選填 `more`，最多 90 字，用來放一個畫面裝不下的內容。錶面在對話框右下角顯示 ⋯，使用者長按對話框展開，再長按翻頁，最多兩頁，之後回到時間畫面並留下 ⋯。長按 ⋯ 可以重看，題目也從那裡回答。不能和 `duration`、`stages` 併用。展開只發生在錶上，不回報給助理。`options` 只列出欄位與字數，不指定使用時機。
+say 與 ask 可選填 `more`，最多 90 字，用來放一個畫面裝不下的內容。錶面標出後面還有內容，使用者長按對話框展開，再長按翻頁，最多兩頁。單句看完最後一頁算「看到了」；題目看完回到時間畫面並留下 ⋯，從那裡回答。不能和 `duration`、`stages` 併用。展開本身不回報給助理。`options` 只列出欄位與字數，不指定使用時機。
 
-## 單句的按鈕（有心情的錶面）
+## 看到了（有心情的錶面）
 
-`say` 可帶一個 `choices`，錶面在右側畫成一個按鈕，上限 5 字。寫使用者會接著說的話，例如 `Go on`。按下等同回答，出現在 `results`；`replies` 與 `reactions` 也可以各帶一項。不計入提問頻率。兩個真的不同的答案用 `ask`。0 級錶面不畫按鈕，錯誤碼 `unsupported_button`。
+使用者長按沒有選項的單句，代表看過了。錶面結束這次顯示時一併送出（`view` 帶 `read=1`），中轉在歷史標成 `read`，`history` 寫 `(seen)`。這不是回答也不是意見，不進 `results`，也不喚醒助理；要不要接著說由助理決定。
+
+## 單句的按鈕（`button` 為 `True` 的錶面）
+
+`say` 可帶一個 `choices`，錶面在右側畫成一個按鈕，上限 5 字。寫使用者會接著說的話，例如 `Go on`。按下等同回答，出現在 `results`；`replies` 與 `reactions` 也可以各帶一項。不計入提問頻率。兩個真的不同的答案用 `ask`。目前沒有錶面開啟：只有一個按鈕時使用者無從比較，需要同意的事用 `ask`。不畫按鈕的錶面回錯誤碼 `unsupported_button`。
 
 ## 手錶產生的配對碼
 
@@ -124,7 +140,7 @@ say 與 ask 可選填 `more`，最多 90 字，用來放一個畫面裝不下的
 
 | 欄位 | 內容 |
 |---|---|
-| `error` | 中轉的錯誤碼（例如 `message_waiting`、`question_frequency_limit`、`request_id_conflict`）；中轉沒給時為 `http_<狀態>`。本機錯誤為 `not_paired`、`invalid_input`、`invalid_input_json`、`network`、`unexpected` |
+| `error` | 中轉的錯誤碼（例如 `message_waiting`、`question_frequency_limit`、`request_id_conflict`）；中轉沒給時為 `http_<狀態>`。本機錯誤為 `not_paired`（沒有任何錶面配對）、`invalid_input`、`invalid_input_json`、`network`、`unexpected` |
 | `status` | HTTP 狀態 |
 | `retryAfter` | 中轉要求等待的秒數 |
 | `detail` | 本機檢查的訊息 |
@@ -135,7 +151,7 @@ Jolly 的 Worker 目前只回 `request_rejected`，所以 `next` 依 HTTP 狀態
 
 ## 安靜時段
 
-`settings set` 從標準輸入讀 `{"quiet":"23:00-07:00","timezone":"+08:00"}`。時區用 IANA 名稱或 `+08:00` 這類偏移；`{}` 清除。判斷用中轉回傳的時間。生效時 `turn` 回 `next: wait`、`why: quiet_hours`，不提供招呼，結果照常處理。路由版的 `settings set` 寫入每個錶面。
+`settings set` 從標準輸入讀 `{"quiet":"23:00-07:00","timezone":"+08:00"}`。時區用 IANA 名稱或 `+08:00` 這類偏移；`{}` 清除。判斷用中轉回傳的時間。生效時 `turn` 回 `next: wait`、`why: quiet_hours`，不提供招呼，結果照常處理。所有錶面共用同一組。
 
 ## 行為紀錄
 
@@ -149,15 +165,19 @@ Jolly 的 Worker 目前只回 `request_rejected`，所以 `next` 依 HTTP 狀態
 
 ## 建置與離線驗收
 
-- Wink：在 pacepal-wink 執行 `python3 -B backend/pack_tools.py backend/wink_muse.py <輸出>`。
-- Jolly：在 musewrist 執行 `python3 -B wrist/pack_tools.py <客戶端> <輸出>`；配對說明由 `configure.py` 從 `Pair.template` 產生。
-- 路由版：在本 repo 執行 `python3 -B assistant/build.py private/assistant/WristTools.py ../pacepal-wink ../musewrist`，列出要接的錶面。客戶端含真實網址時寫成 `../musewrist=<客戶端>`。輸出旁會寫出填好校驗碼的 `Muse.txt`，並印出校驗碼。
+中轉用 `wrist_pack.assemble` 產生 `/wrist_tools.py`。也可以從執行中的中轉打包：
+
+```sh
+python3 -B python/wrist_pack.py private/WristTools.py https://中轉網址
+```
 
 以下應回 `sent: false`，不需配對：
 
 ```sh
 echo '{"requestId":"check-1","gesture":"tease","text":"你確定？","choices":["當然","再想想"]}' |
-  python3 WristTools.py --target wink preview ask
+  python3 private/WristTools.py preview ask
 ```
+
+Jolly 目前另有只管自己的單款工具（musewrist 的 `wrist/pack_tools.py`），指令相同，沒有「多款錶面」一節的內容。
 
 含真實網址的建置只供自用，不放進版本庫。

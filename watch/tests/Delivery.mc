@@ -83,3 +83,21 @@ function arrive(id,choices){
     a.received(410,null);
     return a.sent[0].equals("other");
 }
+// Holding a line says that it was read. Only the end of its display carries that, and it does not come back.
+(:test) function heldLine(logger){
+    for(var i=0;i<2;i++){
+        setupDelivery();arrive("line",false);
+        var v=new WristFace();v.showInbox(false);v.shown=true;v.markShown();
+        if(i==1){v.closeRemote();v.showInbox(true);Test.assert(v.replaying);} // On a second look.
+        v.takeLine();
+        var sent=readKey("events");
+        Test.assert(sent.size()==2+i && sent[0].size()==4 && sent[1+i].size()==5);
+        Test.assert(sent[1+i][2]["viewId"].equals(sent[0][2]["viewId"]) && sent[1+i][2]["state"].equals("hidden"));
+        v.showInbox(false);
+        Test.assert(v.cue==null && !v.hasMore() && readKey("lastText")==null && readKey("inbox")==null);
+    }
+    // One that only ends on its own is not reported as read.
+    setupDelivery();arrive("line",false);
+    var w=new WristFace();w.showInbox(false);w.shown=true;w.markShown();w.closeRemote();
+    return readKey("events")[1].size()==4;
+}

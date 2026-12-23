@@ -15,7 +15,7 @@ python3 WristTools.py catalog
 echo '{"requestId":"demo-1","gesture":"tease","text":"你確定？","choices":["當然","等等"]}' | python3 WristTools.py preview ask
 ```
 
-MuseWrist 開源專案在使用者設定自己的服務之後產生單產品工具，catalog.target 應為 Jolly。PacePal Wink 公開產品使用自己發行環境的 client，應為 Wink。出包前核對端點與 target。各自單產品入口都不需傳 --target。不要把自用雙端點包、個人部署網址、測試服務或配對檔放進公開版。來源授權由各專案發行前確認。
+MuseWrist 開源專案在使用者設定自己的服務之後產生單產品工具，catalog.target 應為 Jolly。PacePal Wink 公開產品使用自己發行環境的 client，應為 Wink。出包前核對端點與 target。不要把含私人網址的工具、個人部署網址、測試服務或配對檔放進公開版。來源授權由各專案發行前確認。
 
 ## 每輪決策
 

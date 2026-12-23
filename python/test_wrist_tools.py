@@ -18,6 +18,7 @@ fake.REF, fake.BASE = 'wink-main', 'https://test.invalid/v1/muse'
 fake.main = lambda args: None
 sys.modules.setdefault('wink_muse', fake)
 import wrist_tools as kit  # noqa: E402
+from wrist_core import WINK  # noqa: E402
 
 ID = 'a'*32
 TZ8 = timezone(timedelta(hours=8))
@@ -124,7 +125,6 @@ class ToolTests(unittest.TestCase):
         self.assertEqual(kit.run('act', dict(requestId='st', stages=stages))['status'], 'accepted')
 
     def test_more_travels_with_a_message_only(self):
-        kit.select('wink')
         say=dict(requestId='more',text='先別急著回。',more='他那封信是昨晚寫的，語氣重是因為趕車。明早再回，你會少打兩段。',expression='deadpan')
         route,body=kit.build('say',say)
         self.assertEqual((route,body['more']),('/interactions',say['more']))
@@ -139,6 +139,15 @@ class ToolTests(unittest.TestCase):
 
     def test_a_line_may_carry_one_button(self):
         line = dict(requestId='b', text='我找到一個東西。', expression='wink', choices=['說來聽聽'])
+        # The goldfish takes a held line instead, so it offers and accepts none.
+        self.assertNotIn('choices', kit.run('turn')['options']['say']['json'])
+        with self.assertRaises(ValueError) as caught:
+            kit.run('say', line)
+        self.assertEqual(kit.explain(caught.exception)['error'], 'unsupported_button')
+        with patch.dict(WINK, button=True):
+            self.one_button(line)
+
+    def one_button(self, line):
         self.assertEqual(len(kit.run('turn')['options']['say']['json']['choices']), 1)
         self.assertEqual(kit.run('say', line)['status'], 'accepted')
         self.relay.caps['level'] = 0
@@ -172,7 +181,7 @@ class ToolTests(unittest.TestCase):
         self.assertEqual(kit.build('act', plan)[1]['hold'], hold)
         stage = dict(action='rest', expression='blank', duration=3600)
         self.assertEqual(kit.build('act', dict(requestId='t', stages=[stage], hold=hold))[1]['hold'], hold)
-        kit.build('act', dict(plan, hold=hold[:1]*kit.display_profile(kit.WINK)['toolLimits']['hold']))
+        kit.build('act', dict(plan, hold=hold[:1]*kit.display_profile(WINK)['toolLimits']['hold']))
         for bad in ([], hold*5, hold[0], [dict(hold[0], duration=3)], [dict(action='idle')], [dict(hold[0], action='fly')], None):
             with self.assertRaises(ValueError, msg=bad):
                 kit.build('act', dict(plan, hold=bad))
@@ -191,12 +200,12 @@ class ToolTests(unittest.TestCase):
     def test_turn_offers_only_what_this_watch_knows(self):
         shows = kit.run('turn')['watch']['shows']
         self.assertEqual((shows['expressions'], list(shows['actions']), shows['looks']),
-                         tuple(list(kit.WINK[k]) for k in ('expressions', 'actions', 'looks')))
+                         tuple(list(WINK[k]) for k in ('expressions', 'actions', 'looks')))
         # A watch that never reported a level gets what every face can do.
         del self.relay.caps['level']
         turn = kit.run('turn')
         self.assertEqual((turn['limits']['more'], turn['limits']['hold'], turn['watch']['shows']['looks']), (0, 0, []))
-        self.assertEqual(turn['watch']['shows']['expressions'], list(kit.WINK['expressions']))
+        self.assertEqual(turn['watch']['shows']['expressions'], list(WINK['expressions']))
         self.assertNotIn('feed', json.dumps(turn['options']))
         self.assertFalse({'look', 'hold'} & {*turn['options']['mood'], *turn['options']['mood']['json'], *turn['options']['scenes']['json']})
         self.assertNotIn('more', turn['options']['say'])
@@ -568,11 +577,31 @@ class ToolTests(unittest.TestCase):
             kit.run('act', dict(requestId='c', action='coffee_scarf'))
             turn = kit.run('turn')
             self.assertEqual((turn['next'], turn['required']), ('ready', None))
-            self.assertEqual(set(turn['options']), {'say', 'ask', 'act', 'scene'})
+            self.assertEqual(set(turn['options']), {'say', 'ask', 'ask_with_follow_up', 'act', 'scene'})
             self.assertNotIn('expression', turn['options']['say']['json'])
             later = kit.time.time() + 4*3600
             with patch.object(kit.time, 'time', return_value=later):
                 self.assertEqual(kit.run('turn')['why'], 'scene_due')
+
+    def test_jolly_never_offers_one_button(self):
+        """Its adapter turns local replies on, but the watch draws two choices or none."""
+        catalog, shared = dict(activities=[dict(action='wave', name='Wave', expression='smile')]), kit.profile
+
+        def adapted():
+            current = shared()
+            current['display']['replyDepth'] = 1
+            return current
+        del self.relay.state['lastMessage']
+        with patch.object(kit.client, 'REF', 'musewrist-main'), patch.object(kit.client, 'CATALOG', catalog, create=True), \
+                patch.object(kit, 'profile', adapted):
+            kit.run('act', dict(requestId='c', action='wave'))
+            options = kit.run('turn')['options']
+            self.assertNotIn('choices', options['say']['json'])
+            self.assertEqual(len(options['ask']['json']['choices']), 2)
+            with self.assertRaises(kit.Unsupported):
+                kit.build('say', dict(requestId='s', text='hi', choices=['Hi']))
+            kit.build('say', dict(requestId='s', text='hi'))
+            kit.build('ask', dict(requestId='s', text='hi', choices=['Hi', 'No'], replies=['Hey', None]))
 
     def test_a_third_face_brings_its_own_description(self):
         """One set of actions that carry their own expression, no looks and no longer notes."""
@@ -616,6 +645,16 @@ class ToolTests(unittest.TestCase):
         for change in wrong:
             with self.assertRaises(ValueError, msg=change), patch.object(kit.client, 'FACE', dict(face, **change), create=True):
                 kit.run('catalog')
+
+
+class PackedToolTest(unittest.TestCase):
+    def test_the_published_tool_is_built_from_these_sources(self):
+        import wrist_pack
+        text = (Path(__file__).resolve().parents[1]/'scripts/sidepal.py').read_text()
+        line = next(row for row in text.splitlines() if row.startswith('HOME_ENTRY = json.loads('))
+        entry = json.loads(eval(line.removeprefix('HOME_ENTRY = json.loads(').removesuffix(')')))
+        self.assertEqual(entry['ref'], 'wink-main')
+        self.assertEqual(text, wrist_pack.assemble(entry))
 
 
 if __name__ == '__main__':

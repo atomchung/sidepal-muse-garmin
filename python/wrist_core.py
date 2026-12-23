@@ -43,7 +43,7 @@ COMMON_LIMITS = dict(text=20, choice=3, count=2)  # What every face has room for
 WINK = dict(
     target='Wink', ref='wink-main', label='金魚', moods=True, device='fr57047mm',
     text=24, choice=5, textWidthPx=300, choiceWidthPx=88,  # Tool policy, not pixel guarantees.
-    replies=True, button=True, more=RELAY_LIMITS['more'], hold=HOLD_LIMIT,
+    replies=True, button=False, more=RELAY_LIMITS['more'], hold=HOLD_LIMIT,
     expressions=EXPRESSIONS, actions=ACTIONS, looks=LOOKS, lookHours=LOOK_HOURS, since=SINCE,
     gestures=dict(
         greet=dict(action='approach', expression='smile'),
@@ -54,7 +54,9 @@ WINK = dict(
 JOLLY = dict(  # Its actions come from the client's CATALOG.
     target='Jolly', ref='musewrist-main', label='Jolly', moods=False, device='fr57047mm',
     text=20, choice=3, textWidthPx=324, choiceWidthPx=76,
-    replies=False, button=False, more=0, hold=0,
+    replies=True, button=False, more=0, hold=0,
+    expressions=('laugh', 'surprised', 'sleepy', 'deadpan', 'raise_brow', 'suppress_laugh'),
+    expressionScope='coffee_scarf; other activities may retain the base pose',
     gestures=dict(greet=dict(action='wave'), tease=dict(action='attitude'), celebrate=dict(action='cool'),
                   relax=dict(action='beach'), leave=dict(action='runaway')))
 FACE_KEYS = set(WINK)
@@ -118,7 +120,7 @@ def abilities(level, face=WINK):
 
     def limit(name):
         return face.get(name, 0) if known((name,)) else 0
-    actions, looks = face['actions'], face.get('looks', {})
+    actions, looks = face.get('actions', {}), face.get('looks', {})  # Without moods, CATALOG has the actions.
     return dict(expressions=known(face.get('expressions', ())), actions={k: actions[k] for k in known(actions)},
                 looks={k: looks[k] for k in known(looks)}, more=limit('more'), hold=limit('hold'),
                 button=bool(limit('button')))

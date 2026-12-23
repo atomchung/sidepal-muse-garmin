@@ -1,0 +1,344 @@
+// The relay of one watch face with moods, as a Cloudflare Worker with its own D1 database.
+// The same routes and rules as the Python relay in pacepal-wink; relay/test.py compares the two.
+// face.mjs comes from the face's FACE through build.py. Nothing in this file names a face.
+import {ref,face} from './face.mjs'
+const REACTIONS=['greet','tease','celebrate','relax','leave'], HISTORY=500
+const actions=Object.keys(face.actions), expressions=face.expressions??[], looks=Object.keys(face.looks??{})
+const poseKeys=expressions.length?['action','expression']:['action']
+const DEFAULTS={action:actions[0],...(expressions.length?{expression:'deadpan'}:{})}
+const OPEN='idx is null and closed is null and replaced is null and expires>'
+
+const now=()=>Math.floor(Date.now()/1000)
+const random=()=>encode(crypto.getRandomValues(new Uint8Array(32)))
+const encode=b=>btoa(String.fromCharCode(...b)).replaceAll('+','-').replaceAll('/','_').replaceAll('=','')
+const hash=async s=>encode(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s))))
+const newId=()=>crypto.randomUUID().replaceAll('-','')
+const json=(data,status=200)=>Response.json(data,{status,headers:{'cache-control':'no-store'}})
+const fail=(status,error,allowed)=>{throw json({error,...(allowed?{allowed}:{})},status)}
+const has=(o,k)=>Object.hasOwn(o,k)
+const plain=v=>v!==null&&typeof v==='object'&&!Array.isArray(v)
+const whole=(v,min,max)=>Number.isInteger(v)&&v>=min&&v<=max
+const only=(o,keys)=>Object.keys(o).every(k=>keys.includes(k))
+const stable=v=>JSON.stringify(v,(k,x)=>plain(x)?Object.fromEntries(Object.keys(x).sort().map(k=>[k,x[k]])):x)
+const line=(v,max)=>typeof v==='string'&&v.length>0&&v.trim()===v&&[...v].length<=max&&!/[\p{C}\p{Z}]/u.test(v.replaceAll(' ',''))
+const name=v=>typeof v==='string'&&/^[A-Za-z0-9_:-]{1,80}$/.test(v)
+
+/** Only what this watch can show. A name or feature the face learned later needs the level in face.since. */
+function supported(level,body){
+ const known=n=>(face.since?.[n]??0)<=level
+ for(const part of [body,...(body.stages??[]),...(body.hold??[])])
+  for(const [field,names] of [['expression',expressions],['action',actions],['look',looks]])
+   if(has(part,field)&&!(names.includes(part[field])&&known(part[field])))fail(422,'unsupported_'+field,names.filter(known))
+ for(const field of ['more','hold'])if(has(body,field)&&!(face[field]&&known(field)))fail(422,'unsupported_'+field,[])
+ if(body.choices?.length===1&&!(face.button&&known('button')))fail(422,'unsupported_button',[])
+}
+function dialogue(body){
+ const {text,more,choices,replies,reactions}=body, lines=face.replies?face.text:0
+ const beside=(rows,ok)=>choices&&lines&&Array.isArray(rows)&&rows.length===choices.length&&rows.some(Boolean)&&rows.every(x=>x===null||ok(x))
+ if(has(body,'choices')&&!has(body,'text'))fail(422,'question_requires_text')
+ if(has(body,'text')&&!line(text,face.text))fail(422,'invalid_text')
+ if(has(body,'more')&&!(has(body,'text')&&line(more,90)))fail(422,'invalid_more')
+ if(has(body,'choices')&&!(Array.isArray(choices)&&[1,2].includes(choices.length)&&(choices.length===2||lines)
+  &&choices.every(x=>line(x,face.choice))&&new Set(choices.map(x=>x.toLowerCase())).size===choices.length))fail(422,'invalid_choices')
+ if(has(body,'replies')&&!beside(replies,x=>line(x,lines)))fail(422,'invalid_replies')
+ if(has(body,'reactions')&&!beside(reactions,x=>REACTIONS.includes(x)))fail(422,'invalid_reactions')
+}
+/** A mood, or up to six stages in a row. Returns the plan the watch keeps and its length. */
+function mood(body){
+ const pose=(x,extra)=>plain(x)&&poseKeys.every(k=>has(x,k))&&only(x,[...poseKeys,...extra])
+ let plan
+ if(has(body,'stages')){
+  if(!only(body,['stages','hold','requestId','conversationRef']))fail(422,'sequence_is_standalone')
+  const s=body.stages
+  if(!(Array.isArray(s)&&s.length>0&&s.length<=6&&s.every(x=>pose(x,['duration','look'])&&whole(x.duration,1,86400))))fail(422,'invalid_sequence')
+  plan={...s[0],duration:s.reduce((t,x)=>t+x.duration,0),stages:s}
+  if(plan.duration>86400)fail(422,'invalid_sequence')
+ }else{
+  if(!only(body,['requestId','conversationRef','duration','look','hold',...poseKeys]))fail(422,'invalid_express_fields')
+  if(!poseKeys.some(k=>has(body,k)))fail(422,'empty_expression')
+  plan={...DEFAULTS,...Object.fromEntries(poseKeys.filter(k=>has(body,k)).map(k=>[k,body[k]])),duration:body.duration??1800}
+  if(!whole(plan.duration,1,86400))fail(422,'invalid_performance')
+  if(has(body,'look'))plan.look=body.look
+ }
+ if(has(body,'hold')){
+  if(!(Array.isArray(body.hold)&&body.hold.length>0&&body.hold.length<=8&&body.hold.every(x=>pose(x,[]))))fail(422,'invalid_hold')
+  plan.hold=body.hold
+ }
+ return plan
+}
+function view(r,agent){
+ const cue=JSON.parse(r.body), choices=cue.choices
+ if(!agent)return {id:r.id,expiresAt:r.expires,...cue}
+ const {replies,reactions,...rest}=cue
+ const item={id:r.id,expiresAt:r.expires,...rest,conversationRef:ref,requestId:r.request,acknowledged:r.ack!==null,firstSeenAt:r.seen,viewCount:r.views}
+ if(r.idx!==null){
+  item.status='answered'
+  item.answer={choiceIndex:r.idx,label:choices[r.idx],answeredAt:r.answered}
+  if(replies?.[r.idx])item.answer.plannedReply=replies[r.idx]
+  if(reactions?.[r.idx])item.answer.plannedReaction=reactions[r.idx]
+ }else if(r.closed!==null)Object.assign(item,{status:'dismissed',dismissedAt:r.closed})
+ else if(r.replaced!==null)Object.assign(item,{status:'replaced',replacedAt:r.replaced})
+ else if(r.expires<=now())item.status='expired'
+ else if(!choices)item.status='display_only'
+ else Object.assign(item,{status:'pending',pollAfterSec:Math.min(r.seen===null?30:10,r.expires-now())})
+ return item
+}
+const isOpen=r=>r.idx===null&&r.closed===null&&r.replaced===null&&r.expires>now()
+/** Whether the watch ever displayed a message, and whether it is still waiting there. A tap proves the display. */
+const outcome=r=>({id:r.id,at:r.created,shown:r.seen!==null||r.idx!==null,...(r.read_at!==null?{read:true}:{}),open:isOpen(r)})
+
+async function route(req,env){
+ const url=new URL(req.url), verb=req.method, query=url.searchParams
+ const sql=(s,...args)=>env.DB.prepare(s).bind(...args)
+ const one=(s,...args)=>sql(s,...args).first()
+ const all=async(s,...args)=>(await sql(s,...args).all()).results
+ if(verb==='GET'&&url.pathname==='/healthz')return json({ok:!!await one('select count(*) n from pairs')})
+ if(verb==='GET'&&url.pathname==='/face.json')return json({ref,face})
+ if(verb==='GET'&&url.pathname==='/faces.json')return json({})
+ if(!url.pathname.startsWith('/v1/muse/'))fail(404,'route_not_found')
+ const path=url.pathname.slice('/v1/muse/'.length)
+ if(Number(req.headers.get('content-length')||0)>8192)fail(413,'invalid_body_size')
+ let body={}
+ if(verb!=='GET'){
+  const raw=await req.text()
+  if(raw.length>8192)fail(413,'invalid_body_size')
+  try{body=raw?JSON.parse(raw):{}}catch{fail(400,'invalid_json')}
+  if(!plain(body))fail(422,'expected_json_object')
+ }
+
+ // Pairing. Either side may bring the six digits first.
+ if(verb==='POST'&&(path==='link'||path==='watch/pair/poll')){
+  const secret=env.PAIRING_SECRET
+  if(typeof secret!=='string'||secret.length<32)fail(503,'pairing_not_configured')
+  if(typeof body.code!=='string'||!/^\d{6}$/.test(body.code))fail(422,'expected_six_digits')
+  const at=now(), code=await hash(secret+':code:'+body.code)
+  const limit=async(what,n)=>{
+   const bucket=what+':'+await hash(secret+':caller:'+(req.headers.get('cf-connecting-ip')??''))
+   const r=await one('insert into limits values(?,1,?) on conflict(bucket) do update set n=case when until<=? then 1 else n+1 end,until=case when until<=? then excluded.until else until end returning n',bucket,at+600,at,at)
+   if(r.n>n)fail(429,'slow_down')
+  }
+  await sql('delete from limits where until<=?',at).run()
+  await sql('delete from pairs where (agent is null or device is null) and until<=?',at).run()
+  await sql('update pairs set code=null where until<=? and code is not null',at).run()
+  if(path==='link'){
+   await limit('link',10)
+   const token=random()
+   const r=await one('insert into pairs(id,code,until,agent) values(?,?,?,?) on conflict(code) do update set agent=excluded.agent where agent is null returning id',newId(),code,at+600,await hash(token))
+   if(!r)fail(409,'code_taken')
+   return json({agentToken:token})
+  }
+  if(typeof body.deviceSecret!=='string'||!/^v[0-9a-f]{32}$/.test(body.deviceSecret))fail(422,'invalid_device')
+  const device=await hash(body.deviceSecret), key=await hash(secret+':watch:'+body.deviceSecret)
+  const mine=()=>one('select * from pairs where device=?',device)
+  let r=await mine()
+  if(!r){
+   await limit('watch',40)
+   await sql('insert into pairs(id,device,code,until,watch) values(?,?,?,?,?) on conflict(code) do update set device=excluded.device,watch=excluded.watch where device is null',newId(),device,code,at+600,await hash(key)).run()
+   r=await mine()
+  }
+  if(!r||(r.agent===null&&r.code!==code))fail(409,'code_taken')
+  return json(r.agent===null?{code:body.code,expiresAt:r.until}:{credential:key})
+ }
+
+ const watch=path.startsWith('watch/'), rest=watch?path.slice(6):path
+ const token=/^Bearer ([\w-]{43})$/i.exec(req.headers.get('authorization')||'')
+ const pair=token&&(await one('select id from pairs where '+(watch?'watch':'agent')+'=?',await hash(token[1])))?.id
+ if(!pair)fail(401,'unauthorized')
+ const last=async()=>await one('select * from watches where pair=?',pair)??{seen:null,level:0,express:0,sequence:0,branches:0,reactions:0}
+ const greeting=async()=>{
+  const g=await one('select * from greetings where pair=?',pair)
+  const active=g&&g.at>now()-3600
+  return {revision:g?.rev??0,value:active?{intent:'greet',occurredAt:g.at}:null,expiresAt:active?g.at+3600:null}
+ }
+ const performance=async()=>{
+  const r=await one('select * from moods where pair=? and expires>?',pair,now())
+  if(!r)return null
+  const plan={...JSON.parse(r.plan),expiresAt:r.expires,startedAt:r.started}
+  let end=r.started
+  for(const stage of plan.stages??[]){
+   end+=stage.duration
+   if(now()>=end)continue
+   delete plan.look
+   for(const k of [...poseKeys,'look'])if(has(stage,k))plan[k]=stage[k]
+   plan.stageEndsAt=end
+   break
+  }
+  return plan
+ }
+
+ if(rest==='presence/intent'){
+  if(verb==='GET')return json(await greeting())
+  if(verb!=='PUT'||!watch)fail(405,'method_not_allowed')
+  const {revision,value}=body, at=now()
+  if(!Number.isSafeInteger(revision)||revision<0)fail(422,'invalid_revision')
+  if(!only(body,['revision','value'])||!plain(value)||!only(value,['intent','occurredAt'])||value.intent!=='greet'||!Number.isSafeInteger(value.occurredAt))fail(422,'invalid_intent')
+  const old=await one('select * from greetings where pair=?',pair)
+  // A repeat of the last report, with or without its answer received.
+  if(old?.at===value.occurredAt&&[old.rev,old.rev-1].includes(revision))return json(await greeting())
+  if(revision!==(old?.rev??0))fail(409,'stale_revision')
+  if(value.occurredAt<=at-3600||value.occurredAt>at+60)fail(422,'invalid_time')
+  if(old&&value.occurredAt<old.at)fail(409,'older_intent')
+  const r=await one('insert into greetings values(?,1,?) on conflict(pair) do update set rev=rev+1,at=excluded.at where rev=? returning rev',pair,value.occurredAt,revision)
+  if(!r)fail(409,'stale_revision')
+  return json(await greeting())
+ }
+
+ if(rest==='interactions/express'&&!watch){
+  if(verb==='GET'){
+   const w=await last()
+   return json({level:w.level,canReact:!!w.reactions,canBranch:!!w.branches,canSequence:!!(w.express&&w.sequence),canPerform:!!w.express,performance:await performance(),intent:await greeting()})
+  }
+  if(verb!=='POST')fail(405,'method_not_allowed')
+  if(!name(body.requestId)||body.conversationRef!==ref)fail(422,'invalid_reference')
+  const plan=mood(body), text=stable(body), at=now()
+  const again=async()=>{
+   const r=await one('select * from acts where pair=? and request=?',pair,body.requestId)
+   if(r&&r.body!==text)fail(409,'request_id_conflict')
+   return r&&json(JSON.parse(r.receipt))
+  }
+  const before=await again()
+  if(before)return before
+  supported((await last()).level,body)
+  const receipt={requestId:body.requestId,expiresAt:at+plan.duration}
+  const fresh=await one('insert or ignore into acts values(?,?,?,?) returning request',pair,body.requestId,text,JSON.stringify(receipt))
+  if(!fresh)return await again()
+  await sql('insert or replace into moods values(?,?,?,?)',pair,JSON.stringify(plan),at,receipt.expiresAt).run()
+  return json(receipt,201)
+ }
+
+ if(rest==='interactions'&&watch&&verb==='GET'){
+  const on=k=>query.get(k)==='1'?1:0, level=query.get('level')??'0', at=now()
+  if(!/^\d{1,3}$/.test(level))fail(422,'invalid_level')
+  await sql('insert or replace into watches values(?,?,?,?,?,?,?)',pair,at,Number(level),on('express'),on('sequence'),on('branches'),on('reactions')).run()
+  // A line is shown once. A question may be opened again until it is answered or runs out.
+  const r=await one("select * from cues where pair=? and "+OPEN+"? and (views=0 or json_type(body,'$.choices')='array') order by rowid desc limit 1",pair,at)
+  const interaction=r?view(r,false):null
+  if(interaction&&!on('branches'))delete interaction.replies
+  if(interaction&&!on('reactions'))delete interaction.reactions
+  return json({interaction,performance:await performance(),intentRevision:(await greeting()).revision})
+ }
+
+ if(rest==='interactions'&&!watch&&verb==='POST'){
+  const {requestId,conversationRef,ttlSec=2700,answerWindowSec=null,durationSec=8}=body
+  if(!name(requestId)||conversationRef!==ref)fail(422,'invalid_reference')
+  if(!only(body,['requestId','conversationRef','text','more','durationSec','ttlSec','choices','answerWindowSec','replies','reactions',...poseKeys])
+   ||(expressions.length&&!has(body,'expression')))fail(422,'invalid_publish_fields')
+  if(!whole(ttlSec,1,3600))fail(422,'invalid_ttl')
+  if(has(body,'answerWindowSec')&&!(whole(answerWindowSec,1,3600)&&has(body,'choices')))fail(422,'invalid_answer_window')
+  if(!whole(durationSec,1,30))fail(422,'invalid_duration')
+  dialogue(body)
+  const cue={...DEFAULTS,durationSec}
+  for(const k of [...poseKeys,'text','more','choices','replies','reactions'])if(has(body,k))cue[k]=body[k]
+  const text=stable(cue)
+  const again=async()=>{
+   const r=await one('select * from cues where pair=? and request=?',pair,requestId)
+   if(r&&!(r.body===text&&r.ttl===ttlSec&&r.answer_window===answerWindowSec))fail(409,'request_id_conflict')
+   return r&&json(view(r,true))
+  }
+  const before=await again()
+  if(before)return before
+  const w=await last(), at=now()
+  supported(w.level,cue)
+  const waiting=await one('select body from cues where pair=? and '+OPEN+'?',pair,at)
+  if(waiting&&!cue.text&&JSON.parse(waiting.body).text)fail(409,'message_waiting')
+  if(/^greet-\d+$/.test(requestId)){
+   const g=await greeting()
+   if(!g.value||requestId!=='greet-'+g.revision)fail(409,'greeting_changed')
+  }
+  if(cue.replies&&!w.branches)fail(409,'branch_face_required')
+  if(cue.reactions&&!w.reactions)fail(409,'reaction_face_required')
+  const r=await one('insert or ignore into cues(id,pair,request,body,ttl,answer_window,created,expires) values(?,?,?,?,?,?,?,?) returning *',newId(),pair,requestId,text,ttlSec,answerWindowSec,at,at+ttlSec)
+  return r?json(view(r,true),201):await again()
+ }
+
+ if(!watch&&verb==='GET'&&['interactions/results','interactions/context','interactions/history'].includes(rest)){
+  if(query.get('conversationRef')!==ref)fail(422,'invalid_reference')
+  const at=now(), asked="json_type(body,'$.choices')='array'", said="json_type(body,'$.text')='text'"
+  if(rest==='interactions/results'){
+   const rows=await all('select * from cues where pair=? and ack is null and '+asked+' and (idx is not null or (replaced is null and (closed is not null or expires<=?))) order by coalesce(answered,closed,expires),rowid limit 50',pair,at)
+   // Only the face on the wrist fetches, so the assistant can tell which of the user's faces that is.
+   return json({results:rows.map(r=>view(r,true)),watchSeenAt:(await last()).seen})
+  }
+  if(rest==='interactions/history'){
+   const after=query.get('after')??'0'
+   if(!/^\d{1,10}$/.test(after))fail(422,'invalid_time')
+   const rows=await all('select * from cues where pair=? and created>=? and '+said+' order by created desc,rowid desc limit '+HISTORY,pair,Number(after))
+   return json({messages:rows.reverse().map(r=>{
+    const {text,choices}=JSON.parse(r.body)
+    return {...outcome(r),text,...(choices?{choices}:{}),...(choices&&r.idx!==null?{answer:choices[r.idx]}:{})}
+   })})
+  }
+  const newest=' order by created desc,rowid desc limit 1'
+  const question=await one('select * from cues where pair=? and '+asked+newest,pair)
+  const message=await one('select * from cues where pair=? and '+said+newest,pair)
+  const answered=(await one('select max(answered) at from cues where pair=?',pair)).at
+  const busy=!!await one('select 1 from cues where pair=? and '+OPEN+'?',pair,at)
+  const intent=await greeting(), extra={}
+  if(intent.value)Object.assign(extra,{intent,greetingHandled:!!await one('select 1 from cues where pair=? and request=?',pair,'greet-'+intent.revision)})
+  return json({now:at,busy,lastMessage:message&&outcome(message),lastQuestion:question&&{...view(question,true),createdAt:question.created},
+   lastAnsweredAt:answered,secondsSinceAnswer:answered===null?null:Math.max(0,at-answered),...extra})
+ }
+
+ const match=/^interactions\/([0-9a-f]{32})(?:\/(choice|view|ack))?$/.exec(rest)
+ if(!match)fail(404,'route_not_found')
+ const [,id,op]=match, at=now()
+ const read=()=>one('select * from cues where pair=? and id=?',pair,id)
+ const r=await read()
+ if(!r)fail(404,'interaction_not_found')
+ const cue=JSON.parse(r.body)
+ if(!watch&&verb==='GET'&&!op)return json(view(r,true))
+ if(verb!=='PUT'||!op||watch!==(op!=='ack'))fail(405,'method_not_allowed')
+ if(op==='ack'){
+  if(r.ack===null&&(!cue.choices||(r.idx===null&&r.closed===null&&at<r.expires)))fail(409,'no_terminal_result')
+  await sql('update cues set ack=coalesce(ack,?) where id=?',at,id).run()
+  return json({id,acknowledged:true})
+ }
+ if(op==='choice'){
+  const index=body.choiceIndex
+  if(!only(body,['choiceIndex'])||![0,1].includes(index))fail(422,'invalid_choice_index')
+  if(r.idx===null){
+   if(r.closed!==null)fail(410,'interaction_dismissed')
+   if(r.expires<=at)fail(410,'interaction_expired')
+   if(!cue.choices)fail(409,'interaction_has_no_choices')
+   if(index>=cue.choices.length)fail(422,'invalid_choice_index')
+  }
+  // A question that a newer message replaced still takes the answer the user gave before the watch knew.
+  await sql('update cues set idx=?,answered=? where id=? and idx is null and closed is null and expires>?',index,at,id,at).run()
+  const done=await read()
+  if(done.idx===null)fail(410,done.closed!==null?'interaction_dismissed':'interaction_expired')
+  if(done.idx!==index)fail(409,'choice_already_recorded')
+  return json({id,choiceIndex:index,answeredAt:done.answered})
+ }
+ // Displays. The watch may have been offline: one of a message that has closed since is recorded and changes nothing else.
+ const {viewId,state}=body, when=query.get('at')
+ if(!only(body,['viewId','state'])||!['shown','hidden'].includes(state))fail(422,'invalid_view_event')
+ if(!name(viewId))fail(422,'invalid_reference')
+ if(when!==null&&!/^\d{1,10}$/.test(when))fail(422,'invalid_time')
+ const moment=when===null?at:Math.max(r.created,Math.min(Number(when),at)), open=isOpen(r)
+ const receipt=async()=>{const c=await read();return json({id,viewId,state,viewCount:c.views,expiresAt:c.expires,dismissed:c.closed!==null})}
+ const recorded=await one('select * from displays where cue=? and view=?',id,viewId)
+ if(query.get('read')==='1'&&state==='hidden'&&recorded&&!cue.choices)await sql('update cues set read_at=coalesce(read_at,?) where id=?',moment,id).run()
+ if(recorded&&(state==='shown'||recorded.hidden!==null))return receipt()
+ if(state==='shown'){
+  if(open&&!cue.choices&&r.views>0)fail(410,'wrist_view_limit')
+  if(open&&await one('select 1 from displays where cue=? and hidden is null',id))fail(409,'previous_view_still_open')
+  const span=cue.choices?r.answer_window:cue.durationSec
+  const expires=open&&r.seen===null&&span!==null?Math.min(r.expires,at+span):r.expires
+  const added=await one('insert or ignore into displays values(?,?,?,null) returning view',id,viewId,moment)
+  if(added)await sql('update cues set seen=coalesce(seen,?),views=views+1,expires=? where id=?',moment,expires,id).run()
+ }else{
+  if(!recorded&&open)fail(409,'view_not_shown')
+  await sql('update displays set hidden=? where cue=? and view=?',moment,id,viewId).run()
+  if(open&&!cue.choices&&r.views===1)await sql('update cues set closed=coalesce(closed,?) where id=?',at,id).run()
+ }
+ return receipt()
+}
+
+export default {async fetch(req,env){
+ try{return await route(req,env)}
+ catch(e){
+  if(e instanceof Response)return e
+  console.error(e.name) // No request data in the log.
+  return json({error:'internal'},500)
+ }
+}}
