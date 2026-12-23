@@ -54,7 +54,7 @@ python3 -B <同步腳本> --repo ../wrist-core --revision <commit>
 `scripts/sidepal.py` 一份就能操作使用者的每款錶面，並自己判斷目前戴哪款。它內建金魚，其他錶面從中轉讀取。指令見 [docs/tools.md](docs/tools.md)。改了 `python/` 或金魚的能力後重新產生：
 
 ```sh
-python3 -B python/wrist_pack.py scripts/sidepal.py https://muse-interaction-test-e2e-test.up.railway.app
+python3 -B python/wrist_pack.py scripts/sidepal.py https://sidepal.paceandstaystrong.com
 ```
 
 這裡沒有錶面原始碼與角色圖，所以多錶面往返測試要有錶面的程式碼才能跑；單元測試與控制器檢查可以單獨執行。
