@@ -1,6 +1,6 @@
 # 接入新錶面
 
-新錶面只改自己的 repo：同步共用檔、寫一份 `FACE`、畫錶面、架自己的中轉。不用改 Wrist Core，已經裝好工具的使用者也不用重裝。角色要會什麼、怎麼命名，依 [角色表情規範](expression-spec.md)。
+新錶面只改自己的 repo：同步共用檔、寫一份 `FACE`、畫錶面，再把 `FACE` 放進共用中轉。不用改 Wrist Core，已經裝好工具的使用者也不用重裝。角色要會什麼、怎麼命名，依 [角色表情規範](expression-spec.md)。
 
 ## 1. 同步共用檔
 
@@ -9,7 +9,7 @@
 | 來源 | 放到 |
 |---|---|
 | `python/wrist_core.py`、`wrist_tools.py`、`wrist_faces.py`、`wrist_pack.py` | `backend/` |
-| `watch/Sync.mc`、`watch/WristController.mc`、`watch/WristInteraction.mc` | 錶面原始碼；`Sync.mc` 的佔位網址換成自己的中轉 |
+| `watch/Sync.mc`、`watch/WristController.mc`、`watch/WristInteraction.mc` | 錶面原始碼；`Sync.mc` 的佔位網址換成共用中轉上自己的路徑 |
 
 ## 2. 寫 FACE
 
@@ -43,22 +43,26 @@
 
 ## 4. 中轉
 
-每款錶面有自己的中轉、資料庫與金鑰，不借用別款錶面的。中轉讀同一份 `FACE`，並在 `/face.json` 公開給 Muse 的工具讀。用 [`relay/`](../relay) 的 Cloudflare Worker，不用自己寫：
+社群版錶面共用一個中轉、一個資料庫與一把金鑰。每款有自己的路徑 `https://中轉網址/<名稱>`，名稱是 `target` 的小寫。配對屬於單一錶面：配對碼、手錶與兩邊的憑證換到別款的路徑都無效。金魚是正式服務，留在自己的 Railway 中轉；Jolly 用另一種 Worker，也有自己的中轉。
+
+部署檔在 `private/community/`，由 [`relay/`](../relay) 產生，不要手改：
 
 ```sh
-python3 -B relay/build.py ../my-face private/my-face-relay
+python3 -B relay/build.py private/community ../my-face
 python3 -B relay/test.py ../my-face
+python3 -B relay/test.py private/test/sample
 ```
 
-第一行產生 `worker.mjs`、`face.mjs`、`schema.sql` 與 `wrangler.toml`。第二行把同一串請求送給 `backend/` 的 Python 中轉與這個 Worker，回應要完全相同。部署時在產生的資料夾執行：
+第一行加入或更新一款，其他款保留；`--remove <名稱>` 移除一款。後兩行把同一串請求送給 `backend/` 的 Python 中轉與這個 Worker，回應要完全相同，並確認兩款之間不互通。更新會影響所有共用的錶面，部署前要全部通過。
 
-1. `wrangler d1 create <名稱>-relay`，把得到的 `database_id` 填進 `wrangler.toml`。
-2. `wrangler d1 execute <名稱>-relay --remote --file schema.sql`
+在 `private/community/` 執行 `wrangler deploy`。`FACE` 的改動由 Muse 的工具每天重讀，不用重裝。錶面的 `BASE` 填 `https://中轉網址/<名稱>/v1/muse`，同步後重新建置。
+
+自己架一個時：
+
+1. `wrangler d1 create community-relay`，把得到的 `database_id` 填進 `wrangler.toml`。
+2. `wrangler d1 execute community-relay --remote --file schema.sql`
 3. `wrangler deploy`
-4. `wrangler secret put PAIRING_SECRET`，輸入 32 字以上的隨機字串。換掉它，手錶就要重新配對。
-5. 把網址填進錶面的 `Sync.mc`，重新建置。
-
-改了 `FACE` 時重跑 `build.py` 再部署，`wrangler.toml` 會保留。Muse 的工具每天重讀一次，不用重裝。
+4. `wrangler secret put PAIRING_SECRET`，輸入 32 字以上的隨機字串。換掉它，所有共用的錶面都要重新配對。
 
 ## 5. 驗收
 
@@ -68,16 +72,16 @@ python3 -B relay/test.py ../my-face
 python3 -B assistant/test.py ../pacepal-wink ../musewrist ../my-face
 ```
 
-第三個參數也可以是 `relay/build.py` 產生的資料夾，這時測的是要部署的 Worker。
+第三個參數也可以是 `relay/build.py` 產生的資料夾，這時測的是要部署的 Worker，用裡面的第一款。
 
 通過後，錶面自己還要驗：每個動作的畫面、訊息與兩個選項、心情保持與暫停、離線後恢復。
 
 ## 6. 讓使用者能配對
 
-中轉部署後，在 pacepal-wink 的 `backend/faces.json` 加一行並更新它的中轉：
+使用者裝錶面，再把六位碼告訴 Muse。Muse 的工具從兩個地方知道有哪些錶面：金魚中轉的 `/faces.json`（pacepal-wink 的 `backend/faces.json`），以及共用中轉的 `/faces.json`。前者只要列出共用中轉上的任一款，工具就會找到同一個中轉上的其他款，所以加新錶面不用再改金魚：
 
 ```json
-{"lulu": {"label": "水豚嚕嚕", "url": "https://中轉網址"}}
+{"lulu": {"label": "水豚嚕嚕", "url": "https://中轉網址/lulu"}}
 ```
 
-之後使用者只要裝錶面，再把六位碼告訴 Muse。沒列進去的錶面，由使用者給 Muse 網址執行 `add`。
+自架的中轉由使用者給 Muse `https://中轉網址/<名稱>`，執行 `add`。

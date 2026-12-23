@@ -70,6 +70,11 @@ class Bench:
             self.relays[name], self.url[name], self.key[name] = relay, url, key
             self.new = dict(face, name=name, label=face.get('label', face['target']))
         assert list(self.relays)[:2] == ['wink', 'jolly'] and len(self.relays) == 3, 'Give Wink, Jolly and one other face'
+        # On a shared relay the one face in the list leads to all others there.
+        self.beside = {}
+        if self.url[self.new['name']].count('/') > 2:
+            with urlopen(self.url[self.new['name']].rpartition('/')[0]+'/faces.json') as answer:
+                self.beside = {n: row['label'] for n, row in json.load(answer).items() if n != self.new['name']}
         listing.write_text(json.dumps({self.new['name']: dict(label=self.new['label'], url=self.url[self.new['name']])}))
         self.file = folder/'WristTools.py'
 
@@ -154,7 +159,7 @@ def check(b):
     assert b.tool('add '+b.url['jolly'])['paired'] is True
     assert b.tool('settings') == settings
     listed = b.tool('faces')
-    assert {n: f['paired'] for n, f in listed['faces'].items()} == dict(wink=True, jolly=True) and listed['available'] == {new: label}
+    assert {n: f['paired'] for n, f in listed['faces'].items()} == dict(wink=True, jolly=True) and listed['available'] == {new: label, **b.beside}
     assert b.tool('add https://wrist.invalid', fail=True)['error'] == 'network'
     print('existing pairings PASS')
 
@@ -177,7 +182,7 @@ def check(b):
     assert ('expression' in turn['options']['say']['json']) == bool(b.new.get('expressions'))
     told = json.dumps(turn['history'], ensure_ascii=False)
     assert len(b.said) == 3 and all(line in told for line in b.said), ('One history across faces', b.said, told)
-    assert b.tool('faces')['available'] == {} and b.tool('pair unknown', fail=True)['error'] == 'invalid_input'
+    assert b.tool('faces')['available'] == b.beside and b.tool('pair unknown', fail=True)['error'] == 'invalid_input'
     print('new face PASS')
 
     names = list(b.relays)

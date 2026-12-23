@@ -1,12 +1,15 @@
 // Run a face's Cloudflare Worker on this computer for assistant/test.py. Node 22.14+, no Wrangler, network or credentials.
-// Usage: node assistant/worker.mjs WORKER_FOLDER, then one command per line on stdin, as in test.py.
+// Usage: node assistant/worker.mjs WORKER_FOLDER [FACE], then one command per line on stdin, as in test.py.
 import {createServer} from 'node:http'
 import {DatabaseSync} from 'node:sqlite'
-import {readFileSync} from 'node:fs'
+import {existsSync,readFileSync} from 'node:fs'
 import {createInterface} from 'node:readline'
 import {pathToFileURL} from 'node:url'
 import {resolve} from 'node:path'
 const folder=resolve(process.argv[2])
+// The folder of a shared relay has faces.mjs, and every face its path there. Jolly's Worker is one face without a path.
+const shared=existsSync(folder+'/faces.mjs')
+const face=shared?process.argv[3]??Object.keys((await import(pathToFileURL(folder+'/faces.mjs'))).faces)[0]:null
 const {default:worker}=await import(pathToFileURL(folder+'/worker.mjs'))
 // Every relay in the test follows the clock of test.py.
 let clock=Math.floor(Date.now()/1000)
@@ -20,7 +23,7 @@ const random=()=>Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toStrin
 const digest=async s=>Buffer.from(await crypto.subtle.digest('SHA-256',Buffer.from(s))).toString('base64url')
 const secret=random(), env=new Proxy({DB},{get:(t,k)=>k in t?t[k]:/SECRET$/.test(String(k))?secret:undefined})
 const agent=random();let watch=random()
-db.prepare('insert into pairs(id,watch,agent) values(?,?,?)').run('test',await digest(watch),await digest(agent))
+db.prepare('insert into pairs(id,watch,agent'+(shared?',face':'')+') values(?,?,?'+(shared?',?':'')+')').run('test',await digest(watch),await digest(agent),...(shared?[face]:[]))
 const server=createServer(async(req,res)=>{
  const parts=[];for await(const x of req)parts.push(x)
  const body=['GET','HEAD'].includes(req.method)?undefined:Buffer.concat(parts)
@@ -28,7 +31,7 @@ const server=createServer(async(req,res)=>{
  res.writeHead(answer.status,{'content-type':'application/json'}).end(await answer.text())
 })
 await new Promise(done=>server.listen(0,'127.0.0.1',done))
-const base='http://127.0.0.1:'+server.address().port
+const base='http://127.0.0.1:'+server.address().port+(shared?'/'+face:'')
 async function send(method,path,data,open=false){
  const res=await fetch(base+'/v1/muse/watch/'+path,{method,headers:open?{}:{Authorization:'Bearer '+watch},body:data&&JSON.stringify(data)})
  const text=await res.text()

@@ -1,11 +1,15 @@
-// The relay of one watch face with moods, as a Cloudflare Worker with its own D1 database.
-// The same routes and rules as the Python relay in pacepal-wink; relay/test.py compares the two.
-// face.mjs comes from the face's FACE through build.py. Nothing in this file names a face.
-import {ref,face} from './face.mjs'
+// One relay for many watch faces with moods, as a Cloudflare Worker with one D1 database.
+// Every face has its own path, /<name>, and under it the same routes and rules as the Python relay in pacepal-wink;
+// relay/test.py compares the two. faces.mjs comes from the FACE of each through build.py. Nothing in this file names a face.
+// A pairing belongs to one face: its code, its device and both credentials mean nothing under another path.
+import {faces} from './faces.mjs'
 const REACTIONS=['greet','tease','celebrate','relax','leave'], HISTORY=500
-const actions=Object.keys(face.actions), expressions=face.expressions??[], looks=Object.keys(face.looks??{})
-const poseKeys=expressions.length?['action','expression']:['action']
-const DEFAULTS={action:actions[0],...(expressions.length?{expression:'deadpan'}:{})}
+/** What the rules below need to know of a face. */
+const KNOWN=new Map(Object.entries(faces).map(([id,{ref,face}])=>{
+ const actions=Object.keys(face.actions), expressions=face.expressions??[], looks=Object.keys(face.looks??{})
+ return [id,{id,ref,face,actions,expressions,looks,poseKeys:expressions.length?['action','expression']:['action'],
+  DEFAULTS:{action:actions[0],...(expressions.length?{expression:'deadpan'}:{})}}]
+}))
 const OPEN='idx is null and closed is null and replaced is null and expires>'
 
 const now=()=>Math.floor(Date.now()/1000)
@@ -24,7 +28,7 @@ const line=(v,max)=>typeof v==='string'&&v.length>0&&v.trim()===v&&[...v].length
 const name=v=>typeof v==='string'&&/^[A-Za-z0-9_:-]{1,80}$/.test(v)
 
 /** Only what this watch can show. A name or feature the face learned later needs the level in face.since. */
-function supported(level,body){
+function supported({face,actions,expressions,looks},level,body){
  const known=n=>(face.since?.[n]??0)<=level
  for(const part of [body,...(body.stages??[]),...(body.hold??[])])
   for(const [field,names] of [['expression',expressions],['action',actions],['look',looks]])
@@ -32,7 +36,7 @@ function supported(level,body){
  for(const field of ['more','hold'])if(has(body,field)&&!(face[field]&&known(field)))fail(422,'unsupported_'+field,[])
  if(body.choices?.length===1&&!(face.button&&known('button')))fail(422,'unsupported_button',[])
 }
-function dialogue(body){
+function dialogue({face},body){
  const {text,more,choices,replies,reactions}=body, lines=face.replies?face.text:0
  const beside=(rows,ok)=>choices&&lines&&Array.isArray(rows)&&rows.length===choices.length&&rows.some(Boolean)&&rows.every(x=>x===null||ok(x))
  if(has(body,'choices')&&!has(body,'text'))fail(422,'question_requires_text')
@@ -44,7 +48,7 @@ function dialogue(body){
  if(has(body,'reactions')&&!beside(reactions,x=>REACTIONS.includes(x)))fail(422,'invalid_reactions')
 }
 /** A mood, or up to six stages in a row. Returns the plan the watch keeps and its length. */
-function mood(body){
+function mood({poseKeys,DEFAULTS},body){
  const pose=(x,extra)=>plain(x)&&poseKeys.every(k=>has(x,k))&&only(x,[...poseKeys,...extra])
  let plan
  if(has(body,'stages')){
@@ -66,7 +70,7 @@ function mood(body){
  }
  return plan
 }
-function view(r,agent){
+function view(ref,r,agent){
  const cue=JSON.parse(r.body), choices=cue.choices
  if(!agent)return {id:r.id,expiresAt:r.expires,...cue}
  const {replies,reactions,...rest}=cue
@@ -93,10 +97,13 @@ async function route(req,env){
  const one=(s,...args)=>sql(s,...args).first()
  const all=async(s,...args)=>(await sql(s,...args).all()).results
  if(verb==='GET'&&url.pathname==='/healthz')return json({ok:!!await one('select count(*) n from pairs')})
- if(verb==='GET'&&url.pathname==='/face.json')return json({ref,face})
- if(verb==='GET'&&url.pathname==='/faces.json')return json({})
- if(!url.pathname.startsWith('/v1/muse/'))fail(404,'route_not_found')
- const path=url.pathname.slice('/v1/muse/'.length)
+ if(verb==='GET'&&url.pathname==='/faces.json')return json(Object.fromEntries([...KNOWN.values()].map(({id,face})=>[id,{label:face.label??face.target,url:url.origin+'/'+id}])))
+ const [,id,inner]=/^\/([a-z]+)(\/.*)$/.exec(url.pathname)??[], self=KNOWN.get(id)
+ if(!self)fail(404,'route_not_found')
+ const {ref,face,expressions,poseKeys,DEFAULTS}=self
+ if(verb==='GET'&&inner==='/face.json')return json({ref,face})
+ if(!inner.startsWith('/v1/muse/'))fail(404,'route_not_found')
+ const path=inner.slice('/v1/muse/'.length)
  if(Number(req.headers.get('content-length')||0)>8192)fail(413,'invalid_body_size')
  let body={}
  if(verb!=='GET'){
@@ -111,7 +118,7 @@ async function route(req,env){
   const secret=env.PAIRING_SECRET
   if(typeof secret!=='string'||secret.length<32)fail(503,'pairing_not_configured')
   if(typeof body.code!=='string'||!/^\d{6}$/.test(body.code))fail(422,'expected_six_digits')
-  const at=now(), code=await hash(secret+':code:'+body.code)
+  const at=now(), code=await hash(secret+':code:'+id+':'+body.code)
   const limit=async(what,n)=>{
    const bucket=what+':'+await hash(secret+':caller:'+(req.headers.get('cf-connecting-ip')??''))
    const r=await one('insert into limits values(?,1,?) on conflict(bucket) do update set n=case when until<=? then 1 else n+1 end,until=case when until<=? then excluded.until else until end returning n',bucket,at+600,at,at)
@@ -123,17 +130,17 @@ async function route(req,env){
   if(path==='link'){
    await limit('link',10)
    const token=random()
-   const r=await one('insert into pairs(id,code,until,agent) values(?,?,?,?) on conflict(code) do update set agent=excluded.agent where agent is null returning id',newId(),code,at+600,await hash(token))
+   const r=await one('insert into pairs(id,face,code,until,agent) values(?,?,?,?,?) on conflict(code) do update set agent=excluded.agent where agent is null returning id',newId(),id,code,at+600,await hash(token))
    if(!r)fail(409,'code_taken')
    return json({agentToken:token})
   }
   if(typeof body.deviceSecret!=='string'||!/^v[0-9a-f]{32}$/.test(body.deviceSecret))fail(422,'invalid_device')
-  const device=await hash(body.deviceSecret), key=await hash(secret+':watch:'+body.deviceSecret)
+  const device=await hash(id+':'+body.deviceSecret), key=await hash(secret+':watch:'+id+':'+body.deviceSecret)
   const mine=()=>one('select * from pairs where device=?',device)
   let r=await mine()
   if(!r){
    await limit('watch',40)
-   await sql('insert into pairs(id,device,code,until,watch) values(?,?,?,?,?) on conflict(code) do update set device=excluded.device,watch=excluded.watch where device is null',newId(),device,code,at+600,await hash(key)).run()
+   await sql('insert into pairs(id,face,device,code,until,watch) values(?,?,?,?,?,?) on conflict(code) do update set device=excluded.device,watch=excluded.watch where device is null',newId(),id,device,code,at+600,await hash(key)).run()
    r=await mine()
   }
   if(!r||(r.agent===null&&r.code!==code))fail(409,'code_taken')
@@ -142,7 +149,7 @@ async function route(req,env){
 
  const watch=path.startsWith('watch/'), rest=watch?path.slice(6):path
  const token=/^Bearer ([\w-]{43})$/i.exec(req.headers.get('authorization')||'')
- const pair=token&&(await one('select id from pairs where '+(watch?'watch':'agent')+'=?',await hash(token[1])))?.id
+ const pair=token&&(await one('select id from pairs where '+(watch?'watch':'agent')+'=? and face=?',await hash(token[1]),id))?.id
  if(!pair)fail(401,'unauthorized')
  const last=async()=>await one('select * from watches where pair=?',pair)??{seen:null,level:0,express:0,sequence:0,branches:0,reactions:0}
  const greeting=async()=>{
@@ -190,7 +197,7 @@ async function route(req,env){
   }
   if(verb!=='POST')fail(405,'method_not_allowed')
   if(!name(body.requestId)||body.conversationRef!==ref)fail(422,'invalid_reference')
-  const plan=mood(body), text=stable(body), at=now()
+  const plan=mood(self,body), text=stable(body), at=now()
   const again=async()=>{
    const r=await one('select * from acts where pair=? and request=?',pair,body.requestId)
    if(r&&r.body!==text)fail(409,'request_id_conflict')
@@ -198,7 +205,7 @@ async function route(req,env){
   }
   const before=await again()
   if(before)return before
-  supported((await last()).level,body)
+  supported(self,(await last()).level,body)
   const receipt={requestId:body.requestId,expiresAt:at+plan.duration}
   const fresh=await one('insert or ignore into acts values(?,?,?,?) returning request',pair,body.requestId,text,JSON.stringify(receipt))
   if(!fresh)return await again()
@@ -212,7 +219,7 @@ async function route(req,env){
   await sql('insert or replace into watches values(?,?,?,?,?,?,?)',pair,at,Number(level),on('express'),on('sequence'),on('branches'),on('reactions')).run()
   // A line is shown once. A question may be opened again until it is answered or runs out.
   const r=await one("select * from cues where pair=? and "+OPEN+"? and (views=0 or json_type(body,'$.choices')='array') order by rowid desc limit 1",pair,at)
-  const interaction=r?view(r,false):null
+  const interaction=r?view(ref,r,false):null
   if(interaction&&!on('branches'))delete interaction.replies
   if(interaction&&!on('reactions'))delete interaction.reactions
   return json({interaction,performance:await performance(),intentRevision:(await greeting()).revision})
@@ -226,19 +233,19 @@ async function route(req,env){
   if(!whole(ttlSec,1,3600))fail(422,'invalid_ttl')
   if(has(body,'answerWindowSec')&&!(whole(answerWindowSec,1,3600)&&has(body,'choices')))fail(422,'invalid_answer_window')
   if(!whole(durationSec,1,30))fail(422,'invalid_duration')
-  dialogue(body)
+  dialogue(self,body)
   const cue={...DEFAULTS,durationSec}
   for(const k of [...poseKeys,'text','more','choices','replies','reactions'])if(has(body,k))cue[k]=body[k]
   const text=stable(cue)
   const again=async()=>{
    const r=await one('select * from cues where pair=? and request=?',pair,requestId)
    if(r&&!(r.body===text&&r.ttl===ttlSec&&r.answer_window===answerWindowSec))fail(409,'request_id_conflict')
-   return r&&json(view(r,true))
+   return r&&json(view(ref,r,true))
   }
   const before=await again()
   if(before)return before
   const w=await last(), at=now()
-  supported(w.level,cue)
+  supported(self,w.level,cue)
   const waiting=await one('select body from cues where pair=? and '+OPEN+'?',pair,at)
   if(waiting&&!cue.text&&JSON.parse(waiting.body).text)fail(409,'message_waiting')
   if(/^greet-\d+$/.test(requestId)){
@@ -248,7 +255,7 @@ async function route(req,env){
   if(cue.replies&&!w.branches)fail(409,'branch_face_required')
   if(cue.reactions&&!w.reactions)fail(409,'reaction_face_required')
   const r=await one('insert or ignore into cues(id,pair,request,body,ttl,answer_window,created,expires) values(?,?,?,?,?,?,?,?) returning *',newId(),pair,requestId,text,ttlSec,answerWindowSec,at,at+ttlSec)
-  return r?json(view(r,true),201):await again()
+  return r?json(view(ref,r,true),201):await again()
  }
 
  if(!watch&&verb==='GET'&&['interactions/results','interactions/context','interactions/history'].includes(rest)){
@@ -257,7 +264,7 @@ async function route(req,env){
   if(rest==='interactions/results'){
    const rows=await all('select * from cues where pair=? and ack is null and '+asked+' and (idx is not null or (replaced is null and (closed is not null or expires<=?))) order by coalesce(answered,closed,expires),rowid limit 50',pair,at)
    // Only the face on the wrist fetches, so the assistant can tell which of the user's faces that is.
-   return json({results:rows.map(r=>view(r,true)),watchSeenAt:(await last()).seen})
+   return json({results:rows.map(r=>view(ref,r,true)),watchSeenAt:(await last()).seen})
   }
   if(rest==='interactions/history'){
    const after=query.get('after')??'0'
@@ -275,23 +282,23 @@ async function route(req,env){
   const busy=!!await one('select 1 from cues where pair=? and '+OPEN+'?',pair,at)
   const intent=await greeting(), extra={}
   if(intent.value)Object.assign(extra,{intent,greetingHandled:!!await one('select 1 from cues where pair=? and request=?',pair,'greet-'+intent.revision)})
-  return json({now:at,busy,lastMessage:message&&outcome(message),lastQuestion:question&&{...view(question,true),createdAt:question.created},
+  return json({now:at,busy,lastMessage:message&&outcome(message),lastQuestion:question&&{...view(ref,question,true),createdAt:question.created},
    lastAnsweredAt:answered,secondsSinceAnswer:answered===null?null:Math.max(0,at-answered),...extra})
  }
 
  const match=/^interactions\/([0-9a-f]{32})(?:\/(choice|view|ack))?$/.exec(rest)
  if(!match)fail(404,'route_not_found')
- const [,id,op]=match, at=now()
- const read=()=>one('select * from cues where pair=? and id=?',pair,id)
+ const [,cid,op]=match, at=now()
+ const read=()=>one('select * from cues where pair=? and id=?',pair,cid)
  const r=await read()
  if(!r)fail(404,'interaction_not_found')
  const cue=JSON.parse(r.body)
- if(!watch&&verb==='GET'&&!op)return json(view(r,true))
+ if(!watch&&verb==='GET'&&!op)return json(view(ref,r,true))
  if(verb!=='PUT'||!op||watch!==(op!=='ack'))fail(405,'method_not_allowed')
  if(op==='ack'){
   if(r.ack===null&&(!cue.choices||(r.idx===null&&r.closed===null&&at<r.expires)))fail(409,'no_terminal_result')
-  await sql('update cues set ack=coalesce(ack,?) where id=?',at,id).run()
-  return json({id,acknowledged:true})
+  await sql('update cues set ack=coalesce(ack,?) where id=?',at,cid).run()
+  return json({id:cid,acknowledged:true})
  }
  if(op==='choice'){
   const index=body.choiceIndex
@@ -303,11 +310,11 @@ async function route(req,env){
    if(index>=cue.choices.length)fail(422,'invalid_choice_index')
   }
   // A question that a newer message replaced still takes the answer the user gave before the watch knew.
-  await sql('update cues set idx=?,answered=? where id=? and idx is null and closed is null and expires>?',index,at,id,at).run()
+  await sql('update cues set idx=?,answered=? where id=? and idx is null and closed is null and expires>?',index,at,cid,at).run()
   const done=await read()
   if(done.idx===null)fail(410,done.closed!==null?'interaction_dismissed':'interaction_expired')
   if(done.idx!==index)fail(409,'choice_already_recorded')
-  return json({id,choiceIndex:index,answeredAt:done.answered})
+  return json({id:cid,choiceIndex:index,answeredAt:done.answered})
  }
  // Displays. The watch may have been offline: one of a message that has closed since is recorded and changes nothing else.
  const {viewId,state}=body, when=query.get('at')
@@ -315,21 +322,21 @@ async function route(req,env){
  if(!name(viewId))fail(422,'invalid_reference')
  if(when!==null&&!/^\d{1,10}$/.test(when))fail(422,'invalid_time')
  const moment=when===null?at:Math.max(r.created,Math.min(Number(when),at)), open=isOpen(r)
- const receipt=async()=>{const c=await read();return json({id,viewId,state,viewCount:c.views,expiresAt:c.expires,dismissed:c.closed!==null})}
- const recorded=await one('select * from displays where cue=? and view=?',id,viewId)
- if(query.get('read')==='1'&&state==='hidden'&&recorded&&!cue.choices)await sql('update cues set read_at=coalesce(read_at,?) where id=?',moment,id).run()
+ const receipt=async()=>{const c=await read();return json({id:cid,viewId,state,viewCount:c.views,expiresAt:c.expires,dismissed:c.closed!==null})}
+ const recorded=await one('select * from displays where cue=? and view=?',cid,viewId)
+ if(query.get('read')==='1'&&state==='hidden'&&recorded&&!cue.choices)await sql('update cues set read_at=coalesce(read_at,?) where id=?',moment,cid).run()
  if(recorded&&(state==='shown'||recorded.hidden!==null))return receipt()
  if(state==='shown'){
   if(open&&!cue.choices&&r.views>0)fail(410,'wrist_view_limit')
-  if(open&&await one('select 1 from displays where cue=? and hidden is null',id))fail(409,'previous_view_still_open')
+  if(open&&await one('select 1 from displays where cue=? and hidden is null',cid))fail(409,'previous_view_still_open')
   const span=cue.choices?r.answer_window:cue.durationSec
   const expires=open&&r.seen===null&&span!==null?Math.min(r.expires,at+span):r.expires
-  const added=await one('insert or ignore into displays values(?,?,?,null) returning view',id,viewId,moment)
-  if(added)await sql('update cues set seen=coalesce(seen,?),views=views+1,expires=? where id=?',moment,expires,id).run()
+  const added=await one('insert or ignore into displays values(?,?,?,null) returning view',cid,viewId,moment)
+  if(added)await sql('update cues set seen=coalesce(seen,?),views=views+1,expires=? where id=?',moment,expires,cid).run()
  }else{
   if(!recorded&&open)fail(409,'view_not_shown')
-  await sql('update displays set hidden=? where cue=? and view=?',moment,id,viewId).run()
-  if(open&&!cue.choices&&r.views===1)await sql('update cues set closed=coalesce(closed,?) where id=?',at,id).run()
+  await sql('update displays set hidden=? where cue=? and view=?',moment,cid,viewId).run()
+  if(open&&!cue.choices&&r.views===1)await sql('update cues set closed=coalesce(closed,?) where id=?',at,cid).run()
  }
  return receipt()
 }

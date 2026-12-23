@@ -33,7 +33,7 @@ Muse 第一次連 GitHub 和 Sidepal 的中轉服務時會各問一次，選「�
 | `python/` | `wrist_core.py` 決策規則、`wrist_tools.py` 單款錶面的指令、`wrist_faces.py` 多款錶面與自動切換、`wrist_pack.py` 打包成單檔、測試 |
 | `watch/` | `WristController.mc`、`WristInteraction.mc`、`Sync.mc`、`tests/Delivery.mc` |
 | `tools/check-controller.cjs` | 在 Garmin 執行環境外測控制器 |
-| `relay/` | 新錶面共用的 Cloudflare Worker 中轉、產生設定的 `build.py`、與 Python 中轉逐一比對的 `test.py` |
+| `relay/` | 社群版錶面共用的 Cloudflare Worker 中轉、加入錶面的 `build.py`、與 Python 中轉逐一比對並確認各款不互通的 `test.py` |
 | `assistant/` | 三款錶面一起的往返測試與範例錶面 |
 | `docs/` | 接入新錶面（`new-face.md`）、角色表情規範（`expression-spec.md`）、工具指令（`tools.md`）、整合說明（`integration.md`） |
 

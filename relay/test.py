@@ -1,4 +1,4 @@
-"""Send the same requests to a face's Python relay and to its Worker, and compare every answer.
+"""Send the same requests to a face's Python relay and to the shared Worker, and compare every answer.
 
 Usage: python3 -B relay/test.py FACE_ROOT [ROUNDS]
 
@@ -13,10 +13,11 @@ import random
 import subprocess as sp
 import sys
 import tempfile
+from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT/'assistant'), str(ROOT/'relay')]
-from build import build  # noqa: E402
+from build import build, read  # noqa: E402
 from test import SERVER  # noqa: E402
 
 FETCH = '?surface=face&express=1&sequence=1&branches=1&reactions=1&level='
@@ -27,7 +28,8 @@ class Relay:
     def __init__(self, command):
         self.process = sp.Popen(command, stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.DEVNULL, text=True)
         url, self.agent, self.watch = self.process.stdout.readline().split()
-        self.host, self.ids = url.removeprefix('http://'), []
+        self.host, _, face = url.removeprefix('http://').partition('/')
+        self.base, self.ids = '/'+face if face else '', []
 
     def clock(self, now):
         print(now, 'wait', file=self.process.stdin, flush=True)
@@ -40,7 +42,7 @@ class Relay:
         for n, known in enumerate(self.ids):
             path = path.replace('#{}/'.format(n), known+'/').replace('#{}?'.format(n), known+'?')
         web = HTTPConnection(self.host, timeout=10)
-        web.request(method, '/v1/muse/'+('watch/' if role == 'watch' else '')+path.replace('/?', '?').rstrip('/'),
+        web.request(method, self.base+'/v1/muse/'+('watch/' if role == 'watch' else '')+path.replace('/?', '?').rstrip('/'),
                     None if body is None else json.dumps(body),
                     {'Authorization': 'Bearer '+getattr(self, role, 'x'*43), 'Content-Type': 'application/json'})
         answer = web.getresponse()
@@ -202,18 +204,77 @@ def pairing(folder):
     print('pairing PASS')
 
 
+def apart(folder, face, other):
+    """Two faces on one relay. What belongs to one means nothing on the other."""
+    relay = Relay(['node', '--no-warnings', str(ROOT/'assistant/worker.mjs'), str(folder), face])
+    now = 1_800_000_000
+    relay.clock(now)
+    keys = {}
+
+    def on(name, role, method, path, body=None, key='x'*43):
+        relay.base = '/'+name
+        setattr(relay, role, key)
+        return relay.send(role, method, path, body)
+
+    def about(name):
+        with urlopen('http://{}/{}/face.json'.format(relay.host, name)) as answer:
+            return json.load(answer)
+    try:
+        with urlopen('http://{}/faces.json'.format(relay.host)) as answer:
+            offered = json.load(answer)
+        assert {name: row['url'] for name, row in offered.items()} == {n: 'http://{}/{}'.format(relay.host, n) for n in (face, other)}
+        # The same digits and even the same device secret on both faces are two pairings.
+        for name in (face, other):
+            assert on(name, 'watch', 'POST', 'pair/poll', dict(code='555555', deviceSecret='v'+'e'*32))[1]['code'] == '555555'
+        for name in (face, other):
+            status, data = on(name, 'agent', 'POST', 'link', dict(code='555555'))
+            assert status == 200, 'Digits used on one face are still good on the other'
+            keys[name] = data['agentToken'], on(name, 'watch', 'POST', 'pair/poll', dict(code='555555', deviceSecret='v'+'e'*32))[1]['credential']
+        assert len({key for pair in keys.values() for key in pair}) == 4
+        for name in (face, other):
+            for owner in (face, other):
+                agent, watch = keys[owner]
+                want = 200 if name == owner else 401
+                assert on(name, 'agent', 'GET', 'interactions/express', key=agent)[0] == want, (name, owner)
+                assert on(name, 'watch', 'GET', 'interactions/'+FETCH+'1', key=watch)[0] == want, (name, owner)
+        # A message goes to one watch face only, and only its own watch counts as seen there.
+        ref = {name: about(name)['ref'] for name in (face, other)}
+        sent = dict(requestId='one', conversationRef=ref[face], text='嗨')
+        if about(face)['face'].get('expressions'):
+            sent['expression'] = about(face)['face']['expressions'][0]
+        assert on(face, 'agent', 'POST', 'interactions/', sent, key=keys[face][0])[0] == 201
+        assert on(other, 'agent', 'POST', 'interactions/', sent, key=keys[other][0])[0] == 422, 'The ref of another face'
+        relay.clock(now+60)
+        assert on(other, 'watch', 'GET', 'interactions/'+FETCH+'1', key=keys[other][1])[1]['interaction'] is None
+        assert on(face, 'watch', 'GET', 'interactions/'+FETCH+'1', key=keys[face][1])[1]['interaction']['text'] == '嗨'
+        relay.clock(now+120)
+        on(other, 'watch', 'GET', 'interactions/'+FETCH+'1', key=keys[other][1])
+        seen = {name: on(name, 'agent', 'GET', 'interactions/results?conversationRef='+ref[name], key=keys[name][0])[1]['watchSeenAt'] for name in (face, other)}
+        assert seen == {face: now+60, other: now+120}, seen
+        for path in ('/v1/muse/link', '/nobody/face.json', '/face.json', '/'+face):
+            web = HTTPConnection(relay.host, timeout=10)
+            web.request('GET', path)
+            assert web.getresponse().status == 404, path
+            web.close()
+    finally:
+        relay.close()
+    print('two faces on one relay PASS')
+
+
 def main(root, rounds=16, steps=220):
     seen, codes = Counter(), Counter()
     with tempfile.TemporaryDirectory() as tmp:
-        folder = build(root, Path(tmp)/'worker')
+        face = read(root)
+        folder = build(Path(tmp)/'worker', [face])
         pairing(folder)
+        name = face['target'].lower()
+        build(folder, [dict(face, target='Other', ref='other-main')])
+        apart(folder, name, 'other')
         listing = Path(tmp)/'others.json'
         listing.write_text('{}')
-        text = (folder/'face.mjs').read_text()
-        face = json.loads(text[text.index('export const face=')+len('export const face='):])
         for seed in range(int(rounds)):
             relays = [Relay([sys.executable, '-B', '-c', SERVER, str(Path(root)/'backend'), str(listing)]),
-                      Relay(['node', '--no-warnings', str(ROOT/'assistant/worker.mjs'), str(folder)])]
+                      Relay(['node', '--no-warnings', str(ROOT/'assistant/worker.mjs'), str(folder), name])]
             script, script_log = Script(face, seed), []
             script.now = 1_800_000_000
             try:

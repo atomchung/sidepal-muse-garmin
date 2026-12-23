@@ -46,10 +46,17 @@ def require(ok, message):
 
 
 def address(url):
-    """A relay's address without a path. Plain http only for a relay on this machine."""
+    """The address of a face: its own relay, or its path on a relay that many faces share. Plain http only for a
+    relay on this machine."""
     url = url.strip().rstrip('/')
-    require(re.fullmatch(r'https://[A-Za-z0-9.-]+(:[0-9]+)?|http://127\.0\.0\.1:[0-9]+', url), 'Give the relay as https://host')
+    require(re.fullmatch(r'(https://[A-Za-z0-9.-]+(:[0-9]+)?|http://127\.0\.0\.1:[0-9]+)(/[a-z]+)?', url), 'Give the relay as https://host or https://host/face')
     return url
+
+
+def shared(url):
+    """The relay that holds this face among others, or None when it has one of its own."""
+    root, _, name = url.rpartition('/')
+    return None if root.endswith('/') else root
 
 
 def face_client(entry):
@@ -143,12 +150,18 @@ def add(url):
 
 
 def directory():
-    """The faces offered beside the one this tool came with, as name: label and url. Empty when it cannot be read."""
-    try:
-        rows = request(HOME_ENTRY['url']+'/faces.json')
-        return {name: dict(label=str(row['label']), url=address(row['url'])) for name, row in rows.items()}
-    except OFFLINE+(AttributeError,):
-        return {}
+    """The faces offered beside the one this tool came with, as name: label and url. The relay of that face lists
+    them. One of them on a shared relay leads to all others there, so a new one needs no change to the list."""
+    def listed(root):
+        try:
+            rows = request(root+'/faces.json')
+            return {name: dict(label=str(row['label']), url=address(row['url'])) for name, row in rows.items()}
+        except OFFLINE+(AttributeError,):
+            return {}
+    found = listed(HOME_ENTRY['url'])
+    for root in sorted({shared(row['url']) for row in [*entries().values(), *found.values()]}-{None}):
+        found = {**{name: row for name, row in listed(root).items() if shared(row['url']) == root}, **found}
+    return found
 
 
 def refresh(name, entry):
