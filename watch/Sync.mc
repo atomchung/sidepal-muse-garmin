@@ -17,7 +17,7 @@ import Toybox.Lang;
 // Everything tied to one pairing. The next pairing starts from a new device secret.
 (:background) function forgetPairing(){
     var keys=["tickle","replyTiming","replyReceipt","open","closedId","greetAt","lastText","performance",
-              "watch","device","events","inbox","next","attempt","digits","ownCode","joined","syncedAt"];
+              "watch","device","events","inbox","next","attempt","digits","ownCode","joined","syncedAt","look"];
     for(var i=0;i<keys.size();i++){dropKey(keys[i]);}
 }
 // Muse may redeem a code while the watch is out of reach. The credential waits a day at the relay,
@@ -67,6 +67,11 @@ class Sync extends System.ServiceDelegate {
             catch(e){wristTrace("timerFailed",0);} // The next wake restores a missing timer.
         }
     }
+    // Where the wearer last saw the character. No request of its own: it goes along with the question for messages.
+    function seenLook(){
+        var look=readKey("look");
+        return look==null?"":"&look="+look[0]+"&lookAt="+look[1];
+    }
     // Register the next round before the transfer. A round the system ends early still has a successor.
     function onTemporalEvent(){wristTrace("timer",0);keepPolling();pump();}
     function done(state){
@@ -105,7 +110,7 @@ class Sync extends System.ServiceDelegate {
                 var cached=readKey("inbox");
                 if(cached!=null && cached["expiresAt"]<=Time.now().value()){dropKey("inbox");}
                 // level says which names this face knows. See LEVEL in python/wrist_core.py.
-                op="get";path+="?surface=face&express=1&sequence=1&branches=1&reactions=1&level=1";
+                op="get";path+="?surface=face&express=1&sequence=1&branches=1&reactions=1&level=1"+seenLook();
             }
         }
         ran++;

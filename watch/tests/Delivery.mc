@@ -4,7 +4,7 @@ import Toybox.Time;
 function setupDelivery(){
     saveKey("watch","local");saveKey("events",[]);dropKey("replyTiming");
     dropKey("inbox");dropKey("next");dropKey("open");dropKey("closedId");dropKey("lastText");
-    dropKey("greetAt");dropKey("replyReceipt");
+    dropKey("greetAt");dropKey("replyReceipt");dropKey("look");
 }
 (:test) function answerDuringFetch(logger){
     setupDelivery();

@@ -65,6 +65,7 @@
 | `busy()` | 演出中，長按不能打斷 | 可以打斷 |
 | `awake()`、`asleep()` | 開始動、停止所有計時器 | 沒有動畫 |
 | `pageRows()` | 長文一頁幾行 | 6 |
+| `shownLook()` | 角色目前的場景，`looks` 裡的名稱，見[使用者上次看到的場景](tools.md#使用者上次看到的場景) | `null`，不回報 |
 | `resetReaction()`、`presentCue(item)` | 清掉上一個反應、取出訊息的表情與動作 | 不處理 |
 | `footerPress()` | 底部自己的功能 | 沒有作用 |
 

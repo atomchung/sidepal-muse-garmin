@@ -242,3 +242,27 @@ function says(w,id){return w.v.words!=null && w.v.words.equals(w.v.line(id));}
     var s=v.dateLine(Time.Gregorian.info(new Time.Moment(1798156800),Time.FORMAT_SHORT));
     return s.find("/")!=null && s.find("$")==null;
 }
+
+// Where the wearer last saw the character goes along with the next round. No round is made for it.
+(:test) function sharedSceneIsReported(logger){
+    var w=new Wearer(true);
+    var look=w.v.shownLook();
+    w.lower();
+    var kept=readKey("look");
+    if(look==null){Test.assert(kept==null && new Sync().seenLook().equals(""));return true;}
+    Test.assert(kept[0].equals(look) && (Time.now().value()-kept[1]).abs()<5);
+    Test.assert(new Sync().seenLook().equals("&look="+look+"&lookAt="+kept[1]));
+    // The same scene within five minutes is not written again. Later, or in another scene, it is.
+    var early=Time.now().value()-100;saveKey("look",[look,early]);
+    w.raise();w.lower();
+    Test.assert(readKey("look")[1]==early);
+    saveKey("look",[look,early-300]);w.raise();w.lower();
+    Test.assert(readKey("look")[1]>early);
+    saveKey("look",["elsewhere",early]);w.raise();w.lower();
+    Test.assert(readKey("look")[0].equals(look));
+    // Nothing is kept for a watch that has no pairing.
+    forgetPairing();
+    Test.assert(readKey("look")==null);
+    w.raise();w.lower();
+    return readKey("look")==null;
+}

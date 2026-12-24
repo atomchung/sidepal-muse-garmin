@@ -51,6 +51,9 @@ class WristController extends WristFace {
     function onMoment(moment){}
     // Lines of a longer note that fit on one page.
     function pageRows(){return 6;}
+    // Where the character is, as one of the looks in FACE, or null on a face that has none. The clock, the calendar, the
+    // weather or Muse put it there. Never answer with a place that follows from heart rate, steps, sleep or energy.
+    function shownLook(){return null;}
     // The screen is lit: start moving. It is dark or gone: stop every timer. See "Awake and asleep".
     function awake(){}
     function asleep(){}
@@ -373,12 +376,20 @@ class WristController extends WristFace {
     }
     function onHide(){traceVisibility(false);onEnterSleep();}
     function onEnterSleep(){
+        if(moving){rememberLook();}
         asleep();moving=false;
         endSession();WatchUi.requestUpdate();
     }
     function onExitSleep(){
         asleep();resumeSession();
         moving=true;awake();WatchUi.requestUpdate();
+    }
+    // What the wearer last saw, and when. The next round takes it along, so once in five minutes is enough.
+    function rememberLook(){
+        if(!syncEnabled() || readKey("watch")==null){return;}
+        var look=shownLook(),last=readKey("look"),now=Time.now().value();
+        if(look==null){if(last!=null){dropKey("look");}}
+        else if(last==null || !look.equals(last[0]) || now-last[1]>=300 || now<last[1]){saveKey("look",[look,now]);}
     }
     // First in every onUpdate. A gap between updates is not sleep: only the watch says it saves power.
     function checkPower(){

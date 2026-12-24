@@ -59,7 +59,7 @@ Muse 用一個單檔工具 `WristTools.py` 操作使用者的所有錶面。中�
 | `today` | `next` 不是 `wait` 時才有。今天與昨天 18:00 之後記下的事，每件一行，最多 12 件，見「今天的事」 |
 | `greeting` | 使用者長按錶面後，可用來回應的 `requestId` |
 | `quiet` | 安靜時段、時區、中轉時鐘的當地時間與是否生效 |
-| `watch` | `busy`、`lastQuestion`、`secondsSinceAnswer`、`lastTickle`、`performance`、`lastMessage`（上一則訊息的時間、有沒有顯示過、是否還開著）、`look`（Muse 選的造型，沒選時為 `auto`）與 `shows`（這支錶現在會的表情、動作與說明、造型、字數與組數上限） |
+| `watch` | `busy`、`lastQuestion`、`secondsSinceAnswer`、`lastTickle`、`performance`、`lastMessage`（上一則訊息的時間、有沒有顯示過、是否還開著）、`look`（Muse 選的造型，沒選時為 `auto`）、`lastSeen`（使用者上次在錶上看到的場景，見[使用者上次看到的場景](#使用者上次看到的場景)）與 `shows`（這支錶現在會的表情、動作與說明、造型、字數與組數上限） |
 | `can` | `replies`、`reactions`：手錶最近一次同步回報的能力 |
 | `limits` | 這個錶面的文字與選項長度上限 |
 | `options` | 可直接改寫的 JSON：`say`、`ask`、`act`，`mood` 與 `scenes`，能力許可時加 `ask_with_follow_up`。有獨立表情的錶面，`say`、`ask` 帶 `expression`。`next` 為 `perform` 或 `speak` 時只列能滿足 `required` 的項目 |
@@ -128,7 +128,19 @@ Muse 用一個單檔工具 `WristTools.py` 操作使用者的所有錶面。中�
 - 預設不帶。手錶依自己的時鐘換造型，時段寫在 `wrist_core.LOOK_HOURS`。
 - 造型和心情一起開始、一起結束，沒有另外的時長。短動作不能帶。
 - 帶造型要指得出它回應的是哪句對話或哪個回答。範本 JSON 不含 `look`，避免每段心情都換。
-- `watch.look` 只回報 Muse 自己選的造型。錶面若依本機健康資料改變畫面，不得回報，也不得併入這個欄位。
+- `watch.look` 只回報 Muse 自己選的造型。手錶自己換到哪裡，看 `watch.lastSeen`。
+
+## 使用者上次看到的場景
+
+有 `looks` 的錶面可以回報角色在哪個場景，讓 Muse 從使用者剛看到的畫面接話。這是選用能力：沒有 `looks` 或不回報的錶面沒有 `watch.lastSeen`，其他功能不變。
+
+- 內容是 `look`（場景名稱）、`what`（畫面上看到什麼，取自該名稱說明的第一句）與 `minutesAgo`（使用者上次看到是幾分鐘前）。
+- 錶面以 `shownLook()` 回答目前的場景。螢幕變暗時由核心記下名稱和時間，同一個場景 5 分鐘內只記一次，隨下一次例行取件的 `look` 與 `lookAt` 送出，不另外連線。所以 Muse 看到的場景會晚一次同步。
+- 場景只能由時鐘、日曆、天氣或 Muse 決定。由心率、步數、睡眠或 Body Battery 決定的畫面回 `null`，不送出，也不換成別的名稱代替。
+- 跟著天氣換的場景會讓 Muse 知道使用者那裡的天氣。隱私說明寫了不送天氣的錶面，這種場景回 `null`。
+- 只回報場景，不回報動作。動作幾秒就換，送到時已經不是那個動作。
+- 中轉只收該錶面 `looks` 裡的名稱。不認得的名稱或時間當成沒有回報，訊息照常送達。
+- 它不說明使用者在做什麼，不能用來推測作息、睡眠或活動。
 
 ## 更多說明
 

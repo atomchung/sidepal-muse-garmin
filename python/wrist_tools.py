@@ -339,7 +339,7 @@ def observe(margin=MOOD_AHEAD):
     required=None if hush else required_action(state,info.get('performance'),margin)
     step=next_step(state,results,hush,required)
     return dict(level=info.get('level') or 0,target=current['target'],display=current['display'],canReact=info.get('canReact') is True,
-                canBranch=info.get('canBranch') is True,state=state,results=results,performance=info.get('performance'),
+                canBranch=info.get('canBranch') is True,state=state,results=results,performance=info.get('performance'),look=info.get('look'),
                 greeting=greeting_offer(state,results) if step in ('ready','perform','speak') else None,next=step,
                 why=next_reason(state,results,hush,required),required=required,quiet=quiet)
 
@@ -414,6 +414,9 @@ LOOK_RULE=('Leave look out by default; the watch then {}. Add "look" to the JSON
            'with the mood. Never choose it from guessed health, sleep or activity.')
 
 
+SCENE_RULE='watch.lastSeen is where the user last saw the character. A line may pick up from there. It says nothing about the user.'
+
+
 def look_rule(face):
     hours=', '.join('{} from {}:00'.format(name,hour) for hour,name in face.get('lookHours',()))
     return LOOK_RULE.format('changes it through the day by its own clock: '+hours if hours else 'keeps its own')
@@ -427,6 +430,21 @@ REQUIRED_WHY=dict(mood='The watch has no mood, or it ends before your next look.
 BEFORE_WRITING=['Read history first. Do not repeat a line from it. Asking an unanswered question again is up to you and is no repeat; use a new requestId.',
                 'Shown but not tapped can mean that the topic does not interest the user, or that they were busy: conclude only from several '
                 'of one kind, and keep it as your observation. Not shown, and a line that was only shown, say nothing. Never blame the user or press for an answer.']
+
+
+def last_seen(seen):
+    """The scene in which the user last saw the character, or None when the watch does not say."""
+    look=seen.get('look') or {}
+    looks=abilities(seen['level'],face_data())['looks']
+    if look.get('name') not in looks:
+        return None
+    # The first sentence of a look says what is in the picture. What follows says when to choose it.
+    return dict(look=look['name'],what=looks[look['name']].split('. ')[0].rstrip('.'),
+                minutesAgo=max(0,(seen['state'].get('now') or look['at'])-look['at'])//60)
+
+
+def before_writing(seen):
+    return BEFORE_WRITING+([SCENE_RULE] if last_seen(seen) else [])
 
 
 def steps(seen):
@@ -449,7 +467,7 @@ def steps(seen):
         out=[REQUIRED_WHY[seen['required']]+' Send one say or ask now; skip is refused until you do.']
         if seen['greeting']:
             out.append('The user also long-pressed the watch. Use requestId {} for this message.'.format(seen['greeting']['requestId']))
-        return out+BEFORE_WRITING+['Pick JSON from options, replace every <placeholder>, run preview with it, then send the same JSON.']
+        return out+before_writing(seen)+['Pick JSON from options, replace every <placeholder>, run preview with it, then send the same JSON.']
     if seen['required']:
         out=[REQUIRED_WHY[seen['required']]+' Give the character one now with act; skip and messages are refused until you do.',
              'Choose it from the conversation and the time of day, and make it differ from the last one in recent.',
@@ -461,7 +479,7 @@ def steps(seen):
     if why=='message_waiting':
         out=['Your last message has not been displayed yet. Leave it there, unless you have something you would rather say: '
              'a say or ask replaces it. You can also change the mood with act, or run skip with a short reason.']
-    out+=BEFORE_WRITING
+    out+=before_writing(seen)
     if seen['greeting']:
         out.append('The user long-pressed the watch. Reply with requestId {} in one say, ask or short act, without duration or stages.'.format(seen['greeting']['requestId']))
     out.append('Pick JSON from options, replace every <placeholder>, run preview with it, then send the same JSON.')
@@ -489,10 +507,13 @@ def turn():
     shows=can['shows']=abilities(seen['level'],face_data())
     limits=dict(profile()['display']['toolLimits'],more=shows['more'],hold=shows['hold'])
     can['cue']=state.get('busy') is False  # A short cue would take the place of an open message.
-    # The look is what Muse chose, never what the watch measured.
+    # look is what Muse chose. lastSeen is where the user last saw the character; the watch never derives it from health.
     face=dict(lastMessage=state.get('lastMessage'),shows=dict(shows,looks=list(shows['looks'])))
     if face_data().get('looks'):
         face['look']=(seen['performance'] or {}).get('look','auto: the watch picks by the time of day')
+        scene=last_seen(seen)
+        if scene:
+            face['lastSeen']=scene
     # The whole record goes out when Muse is about to write.
     told=dict(history=history()) if seen['next'] in ('speak','ready') else {}
     return dict(told,target=seen['target'],next=seen['next'],why=seen['why'],required=seen['required'],quiet=seen['quiet'],

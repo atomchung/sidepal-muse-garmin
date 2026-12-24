@@ -99,7 +99,7 @@ async function route(req,env){
  if(verb==='GET'&&url.pathname==='/faces.json')return json(Object.fromEntries([...KNOWN.values()].map(({id,face})=>[id,{label:face.label??face.target,url:url.origin+'/'+id}])))
  const [,id,inner]=/^\/([a-z]+)(\/.*)$/.exec(url.pathname)??[], self=KNOWN.get(id)
  if(!self)fail(404,'route_not_found')
- const {ref,face,expressions,poseKeys,DEFAULTS}=self
+ const {ref,face,expressions,looks,poseKeys,DEFAULTS}=self
  if(verb==='GET'&&inner==='/face.json')return json({ref,face})
  if(!inner.startsWith('/v1/muse/'))fail(404,'route_not_found')
  const path=inner.slice('/v1/muse/'.length)
@@ -192,7 +192,8 @@ async function route(req,env){
  if(rest==='interactions/express'&&!watch){
   if(verb==='GET'){
    const w=await last()
-   return json({level:w.level,canReact:!!w.reactions,canBranch:!!w.branches,canSequence:!!(w.express&&w.sequence),canPerform:!!w.express,performance:await performance(),intent:await greeting()})
+   return json({level:w.level,canReact:!!w.reactions,canBranch:!!w.branches,canSequence:!!(w.express&&w.sequence),canPerform:!!w.express,performance:await performance(),intent:await greeting(),
+    look:await one('select name,at from looks where pair=?',pair)??null})
   }
   if(verb!=='POST')fail(405,'method_not_allowed')
   if(!name(body.requestId)||body.conversationRef!==ref)fail(422,'invalid_reference')
@@ -216,6 +217,12 @@ async function route(req,env){
   const on=k=>query.get(k)==='1'?1:0, level=query.get('level')??'0', at=now()
   if(!/^\d{1,3}$/.test(level))fail(422,'invalid_level')
   await sql('insert or replace into watches values(?,?,?,?,?,?,?)',pair,at,Number(level),on('express'),on('sequence'),on('branches'),on('reactions')).run()
+  // Where the wearer last saw the character. A name that FACE does not have is no reason to hold back a message.
+  if(looks.length){
+   const look=query.get('look'), when=query.get('lookAt')??''
+   if(looks.includes(look)&&/^\d{1,10}$/.test(when))await sql('insert into looks values(?,?,?) on conflict(pair) do update set name=excluded.name,at=excluded.at where name<>excluded.name or at<>excluded.at',pair,look,Math.min(Number(when),at)).run()
+   else await sql('delete from looks where pair=?',pair).run()
+  }
   // A line is shown once. A question may be opened again until it is answered or runs out.
   const r=await one("select * from cues where pair=? and "+OPEN+"? and (views=0 or json_type(body,'$.choices')='array') order by rowid desc limit 1",pair,at)
   const interaction=r?view(ref,r,false):null

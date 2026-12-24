@@ -172,6 +172,23 @@ class ToolTests(unittest.TestCase):
         self.relay.caps['performance'] = dict(mood(at(23)), look='vinyl')
         self.assertEqual(kit.run('turn')['watch']['look'], 'vinyl')
 
+    def test_the_scene_the_user_last_saw(self):
+        def told():
+            turn = kit.run('turn')
+            return turn['watch'].get('lastSeen'), any('watch.lastSeen' in step for step in turn['steps'])
+        # A watch that does not say where the character is changes nothing.
+        self.assertEqual(told(), (None, False))
+        for look in (None, dict(name='lava', at=at(13))):
+            self.relay.caps['look'] = look
+            self.assertEqual(told(), (None, False))
+        self.relay.caps['look'] = dict(name='vinyl', at=at(13, 30))
+        scene = dict(look='vinyl', what='Spinning record, a cream fish with headphones', minutesAgo=30)
+        self.assertEqual(told(), (scene, True))
+        # It is not what Muse chose, and a clock that runs ahead is no time in the future.
+        self.assertTrue(kit.run('turn')['watch']['look'].startswith('auto'))
+        self.relay.caps['look'] = dict(name='vinyl', at=at(15))
+        self.assertEqual(told()[0]['minutesAgo'], 0)
+
     def test_long_presses_belong_to_a_mood(self):
         hold = [dict(action='nuzzle', expression='smile'), dict(action='feed', expression='raise_brow')]
         plan = dict(requestId='h', action='idle', expression='grumpy', duration=3600, hold=hold)
@@ -429,7 +446,7 @@ class ToolTests(unittest.TestCase):
     def test_observe_keeps_its_fields(self):
         seen = kit.run('observe')
         self.assertEqual(set(seen), {'target', 'display', 'canReact', 'canBranch', 'state', 'results',
-                                     'performance', 'greeting', 'next', 'why', 'required', 'quiet', 'level'})
+                                     'performance', 'greeting', 'next', 'why', 'required', 'quiet', 'level', 'look'})
         self.relay.state['busy'] = True  # An open message can be replaced.
         self.assertEqual(kit.run('observe')['why'], 'ready')
         del self.relay.state['lastMessage']  # A relay that does not say so keeps the open one.

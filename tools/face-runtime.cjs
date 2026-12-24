@@ -338,11 +338,16 @@ const reset = () => { Object.assign(state, { storage: {}, properties: {}, last: 
 
 // What a face may write itself. The first take the place of an empty one in Wrist Core, the others go on with it.
 const OPEN = ['zone', 'hitChoice', 'hitMore', 'hitWords', 'metricAt', 'newPerformance', 'react', 'footerPress', 'onChosen',
-  'finishLine', 'busy', 'onMoment', 'pageRows', 'awake', 'asleep', 'resetReaction', 'presentCue', 'resolve', 'holds'];
+  'finishLine', 'busy', 'onMoment', 'pageRows', 'shownLook', 'awake', 'asleep', 'resetReaction', 'presentCue', 'resolve', 'holds'];
 const GOES_ON = ['initialize', 'onShow', 'applySettings', 'pairingHint'];
 
 // What only a real watch would show: it ends a face that starts a timer while saving power, and a timer that
 // goes on in the dark costs battery. Every face goes through the same day.
+// What FACE of this face offers to Muse.
+function offered() {
+  const read = 'import json,sys;sys.path.insert(0,"backend");import wink_muse as m;print(json.dumps(getattr(m,"FACE",None) or __import__("wrist_core").face_of(m)))';
+  return JSON.parse(require('child_process').execFileSync('python3', ['-B', '-c', read], { cwd: ROOT }));
+}
 const checks = {
   neverMovesInTheDark() {
     const must = (ok, what) => { if (!ok) throw new Error(what); };
@@ -437,10 +442,25 @@ const checks = {
       if (String(got) !== String(at) || said !== answer) throw new Error(`a hold at ${at} arrived as ${got} and came back as ${said}`);
     }
   },
+  // The relay drops a scene that FACE does not have, and nobody would notice. What Muse chose comes back under its name.
+  reportsItsScene() {
+    const looks = Object.keys(offered().looks || {}), told = [];
+    for (const look of [null, ...looks]) {
+      reset(); state.storage.watch = 'test';
+      if (look) state.storage.performance = { action: Object.keys(offered().actions)[0], look, startedAt: clock.epoch, expiresAt: clock.epoch + 1e6 };
+      const v = newFace(); v.onLayout(new Dc([])); v.onExitSleep();
+      for (let i = 0; i < 3; i++) { v.onUpdate(new Dc([])); pass(500); }
+      v.onEnterSleep();
+      told.push((state.storage.look || [null])[0]);
+    }
+    if (told.every(name => name === null)) return; // A face need not say.
+    if (told[0] !== null && !looks.includes(told[0])) throw new Error('not in FACE: ' + told[0]);
+    const wrong = looks.filter((look, i) => told[i + 1] !== look);
+    if (wrong.length) throw new Error('reported under another name: ' + wrong.join(', '));
+  },
   // A name that Muse may use and the watch does not know would show nothing, and nobody would notice.
   showsWhatItOffers() {
-    const read = 'import json,sys;sys.path.insert(0,"backend");import wink_muse as m;print(json.dumps(getattr(m,"FACE",None) or __import__("wrist_core").face_of(m)))';
-    const face = JSON.parse(require('child_process').execFileSync('python3', ['-B', '-c', read], { cwd: ROOT }));
+    const face = offered();
     const play = (kind, pose) => {
       reset(); state.storage.watch = 'test';
       if (kind === 'mood') state.storage.performance = { ...pose, startedAt: clock.epoch, expiresAt: clock.epoch + 1e6 };

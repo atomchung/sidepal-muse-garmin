@@ -152,7 +152,11 @@ class Script:
         if kind == 'wrong':
             return wait, r.choice(['nobody', 'watch', 'agent']), 'GET', 'interactions/results?'+self.ref, None
         # With since, the Python relay of Wink also rewrites actions for its very first watch face. That stays there.
-        return wait, 'watch', 'GET', 'interactions/'+FETCH+('1' if self.face.get('since') else r.choice('10')), None
+        level = '1' if self.face.get('since') else r.choice('10')
+        # Where the character is: a name of this face, one of another face, or a time that is none.
+        look = '&look={}&lookAt={}'.format(r.choice([*(self.face.get('looks') or ['day']), 'disco']),
+                                           r.choice([self.now+wait, self.now-400, self.now+9000, 'soon', '']))
+        return wait, 'watch', 'GET', 'interactions/'+FETCH+level+(look if r.random() < .7 else ''), None
 
 
 def same(python, worker):
@@ -262,7 +266,7 @@ def apart(folder, face, other):
 
 
 def main(root, rounds=16, steps=220):
-    seen, codes = Counter(), Counter()
+    seen, codes, scenes = Counter(), Counter(), Counter()
     with tempfile.TemporaryDirectory() as tmp:
         face = read(root)
         folder = build(Path(tmp)/'worker', [face])
@@ -292,11 +296,13 @@ def main(root, rounds=16, steps=220):
                     status, data = answers[0]
                     if request[2] == 'presence/intent' and status == 200:
                         script.rev = data['revision']
+                    scenes[(data.get('look') or {}).get('name')] += 'canPerform' in data
                     seen[request[2].split('?')[0].split('/')[-1] or request[1]+' message'] += status < 400
                     codes[status] += 1
             finally:
                 for relay in relays:
                     relay.close()
+    assert set(scenes) == {None, *(face.get('looks') or ())}, 'Scenes told to the assistant: {}'.format(dict(scenes))
     print(face['target'], sum(codes.values()), 'answers are the same', dict(codes))
     print('accepted:', dict(seen))
 
