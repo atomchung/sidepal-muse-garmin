@@ -7,6 +7,7 @@ import json
 import tempfile
 import unittest
 from unittest.mock import patch
+from http.client import RemoteDisconnected
 from urllib.error import HTTPError, URLError
 from zoneinfo import ZoneInfo
 
@@ -74,13 +75,15 @@ class ReadTests(unittest.TestCase):
         key.parent.mkdir(parents=True)
         key.write_text('a'*43)
         tool.write_file(home/'wrist-assistant'/'faces'/'wink.json', json.dumps(dict(tool.HOME_ENTRY, at=int(tool.time.time()))))
-        self.failures, self.asked = [], []
+        self.failures, self.asked, self.bodies = [], [], []
+        self.enterContext(patch.object(tool, 'SILENT', set()))
         self.enterContext(patch.object(tool, 'build_opener', return_value=self))
 
     def open(self, request, timeout):
         """The relay: a paired watch that has no mood yet, after the failures that a test asks for."""
         path = request.full_url.split('/v1/muse')[1].split('?')[0]
         self.asked.append((request.get_method(), path))
+        self.bodies.append(request.data)
         if self.failures:
             failure = self.failures.pop(0) if isinstance(self.failures, list) else self.failures(path)
             if isinstance(failure, Exception):
@@ -100,19 +103,42 @@ class ReadTests(unittest.TestCase):
         self.failures = lambda path: failure() if callable(failure) else failure
 
     def test_a_read_that_fails_for_a_moment_is_tried_again(self):
-        for failure in (URLError('reset'), ConnectionResetError('reset'), self.http(503), b'<html>'):
-            self.failures, self.asked = [failure], []
+        for failure in (URLError('reset'), ConnectionResetError('reset'), RemoteDisconnected('closed'), self.http(503), b'<html>'):
+            self.pauses.reset_mock()
+            self.failures, self.asked = [failure]*3, []
             seen = tool.route(['turn'])
             self.assertEqual((seen['why'], seen['unavailable'], seen['problems']), ('mood_due', [], {}))
-            self.assertEqual(len(self.asked), 5)  # Four reads and one more try.
-        self.assertEqual(self.pauses.call_count, 4)
+            self.assertEqual((len(self.asked), self.pauses.call_count), (7, 3))  # Four reads and three more tries.
 
-    def test_a_refusal_a_timeout_and_a_write_are_not_tried_again(self):
-        for method, failure in (('GET', self.http(403)), ('GET', TimeoutError('timed out')), ('GET', URLError(TimeoutError('timed out'))),
-                                ('POST', URLError('reset')), ('PUT', self.http(500))):
+    def test_a_request_gives_up_after_four_tries(self):
+        self.failures = [RemoteDisconnected('closed')]*4
+        with self.assertRaises(URLError):
+            tool.request('https://relay.test/v1/muse/x')
+        self.assertEqual((len(self.asked), self.pauses.call_count), (4, 3))
+        self.failures = [RemoteDisconnected('closed')]
+        with self.assertRaises(URLError):
+            tool.request('https://relay.test/v1/muse/y')  # The relay is silent in this run, so one try is enough.
+        self.assertEqual(len(self.asked), 5)
+        self.failures = [RemoteDisconnected('closed')]
+        tool.request('https://other.test/v1/muse/x')
+        self.assertEqual(len(self.asked), 7)
+
+    def test_a_write_that_the_relay_knows_again_is_repeated_unchanged(self):
+        for method, body in (('POST', dict(requestId='a1', text='hi')), ('PUT', None)):
+            self.failures, self.asked, self.bodies = [RemoteDisconnected('closed'), self.http(502)], [], []
+            tool.request('https://relay.test/v1/muse/x', method, body)
+            self.assertEqual(self.asked, [(method, '/x')]*3)
+            self.assertEqual(self.bodies, [None if body is None else json.dumps(body).encode()]*3)
+
+    def test_a_refusal_a_timeout_and_a_link_are_not_tried_again(self):
+        write = dict(requestId='a1')
+        for method, body, failure in (('GET', None, self.http(403)), ('GET', None, TimeoutError('timed out')),
+                                      ('GET', None, URLError(TimeoutError('timed out'))), ('POST', write, self.http(409)),
+                                      ('POST', write, TimeoutError('timed out')), ('POST', dict(code='123456'), URLError('reset'))):
+            tool.SILENT.clear()
             self.failures, self.asked = [failure], []
             with self.assertRaises(URLError):
-                tool.request('https://relay.test/v1/muse/x', method)
+                tool.request('https://relay.test/v1/muse/x', method, body)
             self.assertEqual(len(self.asked), 1)
         self.pauses.assert_not_called()
 

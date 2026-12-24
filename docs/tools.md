@@ -54,7 +54,7 @@ Muse 用一個單檔工具 `WristTools.py` 操作使用者的所有錶面。中�
 | `active`、`faceChanged` | 戴著的錶面；剛換過時的前後兩款，否則為 null |
 | `inbox` | 各錶面待處理的回答或過期，以錶面名稱分組。只有 `answer.label` 是使用者的選擇 |
 | `unavailable`、`expired` | 這次讀不到的錶面；配對已失效的錶面。沒戴著的錶面有問題不影響戴著的那款 |
-| `problems` | `unavailable` 裡每款錶面讀不到的原因：`error`，有的話加 `status` 與 `detail`。`network` 是連不出去或逾時，`http_403` 多半是執行環境擋住連線，`http_5xx` 與中轉回的錯誤碼是中轉的問題，`tool_error` 是工具的問題。讀取遇到斷線或 5xx 時已隔 1 秒重試過一次；逾時不重試 |
+| `problems` | `unavailable` 裡每款錶面讀不到的原因：`error`，有的話加 `status` 與 `detail`。`network` 是連不出去或逾時，`http_403` 多半是執行環境擋住連線，`http_5xx` 與中轉回的錯誤碼是中轉的問題，`tool_error` 是工具的問題。遇到斷線或 5xx 時，每隔 1 秒重試，最多共試 4 次；逾時不重試。同一次執行裡已經試滿或逾時的中轉，之後的請求只試一次 |
 | `history` | `next` 為 `speak` 或 `ready` 時才有。最近 60 則訊息，每則一行，見「歷史」 |
 | `today` | `next` 不是 `wait` 時才有。今天與昨天 18:00 之後記下的事，每件一行，最多 12 件，見「今天的事」 |
 | `greeting` | 使用者長按錶面後，可用來回應的 `requestId` |
@@ -72,7 +72,7 @@ Muse 用一個單檔工具 `WristTools.py` 操作使用者的所有錶面。中�
 3. `next` 為 `perform` 時先給一個動作，再重跑 `turn`。做法見「必給的動作」。
 4. `next` 為 `speak` 時送一則 `say` 或 `ask`。`next` 為 `wait` 就不寫入。安靜時段仍可處理結果。
 5. `ready` 時可以沉默、`skip` 留下理由，或送一則：從 `options` 挑一個 JSON，替換所有 `<…>`，先 `preview`，再把完全相同的 JSON 交給同一個操作。含 `<…>` 的 JSON 會被拒絕。
-6. 每則新互動用新的 `requestId`（1–80 個英數或 `_ : -`）。重試沿用原 ID 與原內容。`accepted` 只代表中轉收件，`shown` 代表畫出，`hidden` 代表收起。
+6. 每則新互動用新的 `requestId`（1–80 個英數或 `_ : -`）。斷線或 5xx 時工具會自己用同一份內容重送，中轉只收一次；仍失敗再由你重試，沿用原 ID 與原內容。`accepted` 只代表中轉收件，`shown` 代表畫出，`hidden` 代表收起。
 
 ## 必給的動作
 

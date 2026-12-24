@@ -40,22 +40,31 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-RETRY_AFTER = 1  # Seconds before a failed read is tried once more.
+TRIES = 4  # How often a request that can be repeated is sent before its failure counts.
+RETRY_AFTER = 1  # Seconds between two tries.
+SILENT = set()  # Relays that used up their tries in this run. They get one try from then on, so an outage stays short.
 
 
 def request(url, method='GET', body=None, key=None):
-    """Ask a relay. Every failure on the way is a URLError, so any other exception is the tool's own. A read that
-    failed for a moment is tried once more; a write is not, and neither is a timeout, which has waited long enough."""
-    for last in (method != 'GET', True):
+    """Ask a relay. Every failure on the way is a URLError, so any other exception is the tool's own. An answer that
+    gets lost is asked for again. A write with a requestId is repeated too: the relay keeps the first one and sends
+    its receipt again. Linking is not, as its code works once, and neither is a timeout, which has waited long enough."""
+    host = url.split('/')[2]
+    tries = TRIES if host not in SILENT and (method != 'POST' or 'requestId' in (body or {})) else 1
+    for left in reversed(range(tries)):
         try:
             return ask_relay(url, method, body, key)
         except HTTPError as error:
-            if last or error.code < 500:
+            if error.code < 500:
+                raise
+            if not left:
+                SILENT.add(host)
                 raise
             error.close()
         except (OSError, ValueError, HTTPException) as error:
             reason = getattr(error, 'reason', error)
-            if last or isinstance(reason, TimeoutError):
+            if not left or isinstance(reason, TimeoutError):
+                SILENT.add(host)
                 raise error if isinstance(error, URLError) else URLError(reason) from error
         time.sleep(RETRY_AFTER)
 

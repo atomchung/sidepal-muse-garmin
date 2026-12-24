@@ -32,7 +32,6 @@ Muse 第一次連 GitHub 和 Sidepal 的中轉服務時會各問一次，選「�
 | `scripts/sidepal.py` | Muse 執行的單檔工具，由 `python/` 打包產生，不要手改 |
 | `python/` | `wrist_core.py` 決策規則、`wrist_tools.py` 單款錶面的指令、`wrist_faces.py` 多款錶面與自動切換、`wrist_pack.py` 打包成單檔、測試 |
 | `watch/` | `WristController.mc`、`WristInteraction.mc`、`Sync.mc`、`tests/Delivery.mc` |
-| `tools/check-controller.cjs` | 在 Garmin 執行環境外測控制器 |
 | `relay/` | 新錶面共用的 Cloudflare Worker 中轉、產生設定的 `build.py`、與 Python 中轉逐一比對的 `test.py` |
 | `assistant/` | 三款錶面一起的往返測試與範例錶面 |
 | `docs/` | 接入新錶面（`new-face.md`）、角色表情規範（`expression-spec.md`）、工具指令（`tools.md`）、整合說明（`integration.md`） |
@@ -57,22 +56,21 @@ python3 -B <同步腳本> --repo ../wrist-core --revision <commit>
 python3 -B python/wrist_pack.py scripts/sidepal.py https://sidepal.paceandstaystrong.com
 ```
 
-這裡沒有錶面原始碼與角色圖，所以多錶面往返測試要有錶面的程式碼才能跑；單元測試與控制器檢查可以單獨執行。
+這裡沒有錶面原始碼與角色圖，所以多錶面往返測試要有錶面的程式碼才能跑；單元測試可以單獨執行。
 
 ## 驗收
 
-需要 Python 3.11 以上與 Node.js，不用安裝套件：
+需要 Python 3.11 以上，不用安裝套件：
 
 ```sh
 python3 -B -m unittest discover -s python
-node tools/check-controller.cjs
 ```
 
 多錶面往返測試要有兩款以上錶面的程式碼，見 [assistant/README.md](assistant/README.md)：
 
 ```sh
 python3 -B assistant/sample_face.py ../pacepal-wink private/test/sample
-python3 -B assistant/test.py ../pacepal-wink ../musewrist private/test/sample
+python3 -B assistant/test.py ../pacepal-wink ../musewrist/cloudflare private/test/sample
 ```
 
 ## 授權
