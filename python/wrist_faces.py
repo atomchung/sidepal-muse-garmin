@@ -37,7 +37,11 @@ FACE_HINTS = {
 
 
 EXPIRED = 'Tell the user once, in the chat, that the face named before :pairing_expired needs a new pairing code. They hold the watch face for it, or choose Pair again in its phone settings when the watch offers none. Run pair when they give it.'
+SILENT_WATCH = 'Tell the user once, in the chat, that the code is in but the watch has not connected. Ask them to keep the phone next to the watch with Bluetooth on and Garmin Connect open, and to hold the bubble of the fish until six digits show: do they match the ones you got? If not, run pair with the ones on the watch.'
 UNREACHABLE = 'Tell the user once, in the chat, that the watch service has not answered for a while. The pairing is kept; nothing to do.'
+
+# Events that the user hears about in the chat. Every other one means: run turn.
+SPOKEN_ALOUD = ((':pairing_expired', EXPIRED), (':watch_silent', SILENT_WATCH), ('relay:unreachable', UNREACHABLE))
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -75,7 +79,7 @@ def request(url, method='GET', body=None, key=None):
 
 
 def ask_relay(url, method, body, key):
-    headers = {'User-Agent': 'WristTools/1.0', 'Content-Type': 'application/json'}
+    headers = {'User-Agent': 'WristTools/'+RELEASE, 'Content-Type': 'application/json'}
     if key:
         headers['Authorization'] = 'Bearer '+key
     data = None if body is None else json.dumps(body).encode()
@@ -335,23 +339,27 @@ def current_facts(where, now=None):
     return lines[-FACTS_SHOWN:]
 
 
-BOND_LIMITS = dict(joke=40, topic=40, next=80)
+# The relay counts, per day and without saying whose, how questions of each release do.
+RELEASE = '1.2.3'
+
+BOND_LIMITS = dict(joke=40, topic=40, next=80, out=40)
 BOND_NOTE = ('Yours and the user\'s, kept on this computer only. Optional field "bond" in say or ask: {"joke": "<up to 40 characters>"} keeps a joke that '
              'the user has played along with; the latest three stay. {"arc": {"topic": "<up to 40>", "next": "<how it may go on, up to 80>"}} starts '
              'a small story between you two out of something the user told you or picked, one at a time and for two days at most. Give arc with '
-             'every line that goes on with it, and {"arc": null} to end it. It also ends when the user sees a question of it and does not tap.')
+             'every line that goes on with it, and {"arc": null} to end it. It also ends when the user sees a question of it and does not tap. '
+             'In ask, "out" beside topic names the choice that drops the subject, such as "Let it go": picking it ends the story at once.')
 
 
-def check_bond(value):
+def check_bond(value, choices=()):
     """What one message adds to what Muse and the user share."""
     def line(fields, name):
         text = fields.get(name)
         return isinstance(text, str) and text.isprintable() and 0 < len(text.strip()) <= BOND_LIMITS[name]
     arc = value.get('arc') if isinstance(value, dict) else None
     require(isinstance(value, dict) and value and not set(value)-{'joke', 'arc'} and ('joke' not in value or line(value, 'joke'))
-            and (arc is None or isinstance(arc, dict) and not set(arc)-{'topic', 'next'} and line(arc, 'topic')
-                 and ('next' not in arc or line(arc, 'next'))),
-            'bond takes {"joke": "..."} of up to 40 characters, {"arc": {"topic": "...", "next": "..."}} of up to 40 and 80, or {"arc": null}')
+            and (arc is None or isinstance(arc, dict) and not set(arc)-{'topic', 'next', 'out'} and line(arc, 'topic')
+                 and ('next' not in arc or line(arc, 'next')) and ('out' not in arc or arc['out'] in (choices or ()))),
+            'bond takes {"joke": "..."} of up to 40 characters, {"arc": {"topic": "...", "next": "..."}} of up to 40 and 80, or {"arc": null}. "out" beside topic is one of the choices')
     return value
 
 
@@ -518,11 +526,13 @@ class Faces:
         row = self.kits[face].kept().get(item, {}) if face in self.kits else {}
         left = arc['since']+ARC_LASTS-int(time.time())
         ignored = row.get('choices') and row.get('shown') and 'answer' not in row and not row.get('open')
-        if left > 0 and not ignored:
+        dropped = arc.get('out') is not None and row.get('answer') == arc['out']
+        if left > 0 and not ignored and not dropped:
             told = {k: arc[k] for k in ('topic', 'next') if k in arc}
             return dict(bond, arc=dict(told, hoursLeft=-(-left//3600)), how=BOND_NOTE)
         write_file(ROOT/'bond.json', json.dumps(dict(bond, arc=None), ensure_ascii=False))
-        return dict(bond, arc=None, ended=dict(topic=arc['topic'], why='The user saw your last question about it and did not tap. Let it rest.'
+        return dict(bond, arc=None, ended=dict(topic=arc['topic'], why='The user picked the choice that drops it. Say something else, and do not bring it up again.'
+                                               if dropped else 'The user saw your last question about it and did not tap. Let it rest.'
                                                if ignored else 'Two days are over. Let it rest.'), how=BOND_NOTE)
 
     def worn(self):
@@ -572,9 +582,9 @@ class Faces:
     def signal(self, events, attended=False):
         """The events not signalled before, with what to do about each kind."""
         fresh = self.kits[self.paired[0]].fresh_events(ROOT/'hook-signalled.json', sorted(events), self.missing, attended)
-        steps = [text for ending, text in ((':pairing_expired', EXPIRED), ('relay:unreachable', UNREACHABLE))
+        steps = [text for ending, text in SPOKEN_ALOUD
                  if any(event.endswith(ending) for event in fresh)]
-        if any(not event.endswith((':pairing_expired', 'relay:unreachable')) for event in fresh):
+        if any(not event.endswith(tuple(ending for ending, _ in SPOKEN_ALOUD)) for event in fresh):
             steps.append('Run turn and follow its steps.')
         return dict(wake=fresh, next=' '.join(steps)) if fresh else None
 
@@ -598,9 +608,11 @@ class Faces:
         return next((name for name, rows in self.rows.items() if any(row.get('id') == item for row in rows)), self.active)
 
     def listed(self):
-        offered = directory()
+        offered, now, seen = directory(), int(time.time()), self.state.get('seen') or {}
         return dict(active=self.active,
-                    faces={name: dict(label=label_of(entry), paired=name in self.paired) for name, entry in self.entries.items()},
+                    faces={name: dict(label=label_of(entry), paired=name in self.paired,
+                                      **({'watchCalledMinutesAgo': max(0, now-seen[name])//60} if name in self.paired and name in seen else {}))
+                           for name, entry in self.entries.items()},
                     available={name: row['label'] for name, row in offered.items() if name not in self.entries})
 
 
@@ -608,7 +620,7 @@ def part_bond(op, fields):
     """A message without its bond, and the bond. It stays on this computer."""
     if op not in ('say', 'ask') or not isinstance(fields, dict) or 'bond' not in fields:
         return fields, None
-    return {k: v for k, v in fields.items() if k != 'bond'}, check_bond(fields['bond'])
+    return {k: v for k, v in fields.items() if k != 'bond'}, check_bond(fields['bond'], fields.get('choices'))
 
 
 def route(args):

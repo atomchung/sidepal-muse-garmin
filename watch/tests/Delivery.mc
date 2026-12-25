@@ -5,6 +5,7 @@ function setupDelivery(){
     saveKey("watch","local");saveKey("events",[]);dropKey("replyTiming");
     dropKey("inbox");dropKey("next");dropKey("open");dropKey("closedId");dropKey("lastText");
     dropKey("greetAt");dropKey("replyReceipt");dropKey("look");dropKey("refused");
+    dropKey("acked");dropKey("tries");dropKey("played");dropKey("syncedAt");dropKey("told");
     dropKey("seal"); // A pairing left in the simulator would refuse plain words.
 }
 (:test) function answerDuringFetch(logger){
@@ -12,29 +13,29 @@ function setupDelivery(){
     var a=new Sync();a.pump();
     Test.assert(a.op.equals("get"));
     queueChoice("tap",0);
-    var tapped=readKey("events")[0][3];
+    var tapped=waiting()[0][3];
     a.received(200,{"interaction"=>{"id"=>"tap","expiresAt"=>Time.now().value()+100}});
     Test.assert(a.op.equals("choice") && a.sent[2].size()==1 && readKey("inbox")==null);
     a.received(200,{"id"=>"tap","choiceIndex"=>0,"answeredAt"=>tapped+2});
     var t=readKey("replyTiming");
-    return t[0]==tapped && t[1]==tapped+2 && t[3]==200 && readKey("events").size()==0;
+    return t[0]==tapped && t[1]==tapped+2 && t[3]==200 && waiting().size()==0;
 }
 (:test) function answerAfterViewFailure(logger){
     setupDelivery();queueEvent("tap","view",{"viewId"=>"v","state"=>"shown"});
     var a=new Sync();a.pump();queueChoice("tap",1);a.received(503,null);
     Test.assert(a.op.equals("choice") && a.sent[2]["choiceIndex"]==1);
     a.received(503,null);
-    Test.assert(readKey("events").size()==2 && readKey("replyTiming")==null);
+    Test.assert(waiting().size()==2 && readKey("replyTiming")==null);
     var b=new Sync();b.pump();b.received(200,{"id"=>"tap","choiceIndex"=>1,"answeredAt"=>123});
     // The answer is in. The display is reported next.
-    Test.assert(readKey("events").size()==1 && readKey("replyTiming")[1]==123 && b.op.equals("view"));
+    Test.assert(waiting().size()==1 && readKey("replyTiming")[1]==123 && b.op.equals("view"));
     b.received(200,{"id"=>"tap"});
-    return readKey("events").size()==0;
+    return waiting().size()==0;
 }
 (:test) function answerAtLimit(logger){
     setupDelivery();var a=new Sync();a.pump();a.ran=5;
     queueChoice("tap",1);a.received(200,{"interaction"=>{"id"=>"tap","expiresAt"=>Time.now().value()+100}});
-    Test.assert(a.ran==5 && readKey("inbox")==null && readKey("events").size()==1);
+    Test.assert(a.ran==5 && readKey("inbox")==null && waiting().size()==1);
     var b=new Sync();b.pump();b.received(410,null);
     return readKey("replyTiming")[1]==null && readKey("replyTiming")[3]==410;
 }
@@ -79,7 +80,7 @@ function arrive(id,choices){
     }
     queueEvent("other","view",{"viewId"=>"w","state"=>"shown"});queueChoice("q",0);
     var a=new Sync();a.pump();a.received(200,{"id"=>"q","choiceIndex"=>0,"answeredAt"=>9});
-    var left=readKey("events");
+    var left=waiting();
     Test.assert(left.size()==2 && a.op.equals("view") && a.sent[2]["viewId"].equals("v0") && a.sent[3]!=null);
     a.received(410,null);
     return a.sent[0].equals("other");
@@ -91,7 +92,7 @@ function arrive(id,choices){
         var v=new WristFace();v.showInbox(false);v.shown=true;v.markShown();
         if(i==1){v.closeRemote();v.showInbox(true);Test.assert(v.replaying);} // On a second look.
         v.takeLine();
-        var sent=readKey("events");
+        var sent=waiting();
         Test.assert(sent.size()==2+i && sent[0].size()==4 && sent[1+i].size()==5);
         Test.assert(sent[1+i][2]["viewId"].equals(sent[0][2]["viewId"]) && sent[1+i][2]["state"].equals("hidden"));
         v.showInbox(false);
@@ -100,7 +101,7 @@ function arrive(id,choices){
     // One that only ends on its own is not reported as read.
     setupDelivery();arrive("line",false);
     var w=new WristFace();w.showInbox(false);w.shown=true;w.markShown();w.closeRemote();
-    return readKey("events")[1].size()==4;
+    return waiting()[1].size()==4;
 }
 // One more event of a kind that needs no answer.
 function displayed(id){queueEvent(id,"view",{"viewId"=>"v"+id,"state"=>"shown"});}
@@ -110,7 +111,7 @@ function displayed(id){queueEvent(id,"view",{"viewId"=>"v"+id,"state"=>"shown"})
     for(var i=0;i<others.size();i++){
         setupDelivery();queueChoice("q",1);dropKey("refused");
         var a=new Sync();a.pump();a.received(others[i][0],others[i][1]);
-        Test.assert(readKey("watch")!=null && readKey("events").size()==1);
+        Test.assert(readKey("watch")!=null && waiting().size()==1);
     }
     // The same number again and again, for an hour, without a good reply.
     var b=new Sync();b.pump();b.received(401,null);
@@ -135,16 +136,16 @@ function displayed(id){queueEvent(id,"view",{"viewId"=>"v"+id,"state"=>"shown"})
     for(var i=0;i<never.size();i++){
         setupDelivery();displayed("a");
         var a=new Sync();a.pump();a.received(never[i],i%2==0?null:{"error"=>"invalid_view_event"});
-        Test.assert(a.op.equals("get") && readKey("events").size()==0);
+        Test.assert(a.op.equals("get") && waiting().size()==0);
         setupDelivery();queueChoice("q",0);
         a=new Sync();a.pump();a.received(never[i],null);
-        Test.assert(a.op.equals("get") && readKey("events").size()==0 && readKey("closedId").equals("q"));
+        Test.assert(a.op.equals("get") && waiting().size()==0 && readKey("closedId").equals("q"));
     }
     var later=[[403,null],[408,null],[429,{"error"=>"slow_down"}],[500,null],[503,null],[-104,null],[404,{"message"=>"Application not found"}]];
     for(var j=0;j<later.size();j++){
         setupDelivery();queueChoice("q",0);
         var b=new Sync();b.pump();b.received(later[j][0],later[j][1]);
-        Test.assert(b.op.equals("choice") && b.ran==1 && readKey("events").size()==1 && readKey("closedId")==null);
+        Test.assert(b.op.equals("choice") && b.ran==1 && waiting().size()==1 && readKey("closedId")==null);
     }
     return true;
 }
@@ -152,7 +153,7 @@ function displayed(id){queueEvent(id,"view",{"viewId"=>"v"+id,"state"=>"shown"})
 (:test) function newsAfterALongTimeAway(logger){
     setupDelivery();
     for(var i=0;i<40;i++){displayed("m"+i);if(i==2){queueChoice("q",1);}}
-    var q=readKey("events");var answers=0;
+    var q=waiting();var answers=0;
     for(var j=0;j<q.size();j++){if(q[j][1].equals("choice")){answers++;}}
     Test.assert(q.size()==12 && answers==1 && q[11][0].equals("m39"));
     var a=new Sync();a.pump();
@@ -184,4 +185,47 @@ function displayed(id){queueEvent(id,"view",{"viewId"=>"v"+id,"state"=>"shown"})
     }
     dropKey("greetAt");
     return true;
+}
+// The face adds to its list while the background round works. Neither may write what the other one writes.
+(:test) function answerSurvivesTheRound(logger){
+    setupDelivery();displayed("a");displayed("b");
+    var before=readKey("events").size();
+    var a=new Sync();a.pump();
+    // The face has read its list, the round ends one event, and the face saves what it had read.
+    var stale=readKey("events");
+    a.received(200,{"id"=>"a"});
+    Test.assert(readKey("events").size()==before && waiting().size()==1);
+    stale.add(["q","choice",{"choiceIndex"=>1},Time.now().value()]);saveKey("events",stale);
+    Test.assert(waiting().size()==2 && a.pendingChoice());
+    a.received(200,{"id"=>"b"});
+    Test.assert(a.op.equals("choice"));
+    a.received(200,{"id"=>"q","choiceIndex"=>1,"answeredAt"=>9});
+    Test.assert(waiting().size()==0);
+    // The next event clears what is through, and the marks go with it.
+    displayed("c");
+    Test.assert(readKey("events").size()==1);
+    a=new Sync();a.pump();a.received(200,{"id"=>"c"});
+    Test.assert(readKey("acked").size()==1);
+    // Reading a line again is news, even though the end of its display is through.
+    setupDelivery();queueEvent("l","view",{"viewId"=>"v","state"=>"hidden"});
+    a=new Sync();a.pump();a.received(200,{"id"=>"l"});queueRead("l","v");
+    return waiting().size()==1;
+}
+// What a round tells about the wearer: the counts of today, and how many rounds failed before it.
+(:test) function roundTellsThePlay(logger){
+    setupDelivery();
+    var a=new Sync();
+    Test.assert(a.playedToday().equals("") && a.missed().equals("&missed=0"));
+    countPlay(0,null);countPlay(0,null);countPlay(1,null);countPlay(2,null);countPlay(0,"crab");countPlay(0,"crab");countPlay(0,"whale");
+    var s=a.playedToday();
+    Test.assert(s.find("&played=2.1.1&playedAt=")==0 && s.find("&saw=crab.whale")!=null);
+    // Yesterday is over.
+    var day=readKey("played");day[4]=Time.today().value()-1;saveKey("played",day);
+    Test.assert(a.playedToday().find("played")==null);
+    countPlay(1,null);
+    Test.assert(a.playedToday().find("&played=0.1.0&")!=null && a.playedToday().find("saw")==null);
+    saveKey("tries",4);
+    Test.assert(a.missed().equals("&missed=3"));
+    a.pump();a.received(200,{"interaction"=>null});
+    return readKey("tries")==null;
 }

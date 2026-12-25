@@ -222,7 +222,7 @@ def pairing(folder):
     relay.clock(now)
 
     def poll(code, device):
-        return relay.send('watch', 'POST', 'pair/poll', dict(code=code, deviceSecret='v'+device*32))
+        return relay.send('watch', 'POST', 'pair/poll', dict(code=code, deviceSecret='v'+(device*32)[:32]))
 
     def link(code):
         return relay.send('nobody', 'POST', 'link', dict(code=code))
@@ -247,7 +247,13 @@ def pairing(folder):
         relay.clock(now+6000)
         assert poll('333333', 'd')[1] == dict(code='333333', expiresAt=now+6600) and not works('agent', late)
         assert link('12345')[0] == 422 and poll('444444', 'z')[0] == 422
-        assert [link('{:06d}'.format(n))[0] for n in range(12)].count(429) >= 2, 'Guessing is limited'
+        # Every Muse may call from one address. What waits for its watch is no wrong code, and a pairing leaves no trace.
+        for n in range(30):
+            relay.clock(now+7000+20*n)
+            assert link('{:06d}'.format(500000+n))[0] == 200 and 'credential' in poll('{:06d}'.format(500000+n), '{:032x}'.format(n))[1], n
+        relay.clock(now+8000)
+        assert [link('{:06d}'.format(n))[0] for n in range(62)] == [200]*60+[429]*2, 'Guessing is limited'
+        assert [link('000001')[0] for n in range(32)] == [409]*30+[429]*2, 'So are digits in use'
     finally:
         relay.close()
     print('pairing PASS')

@@ -66,7 +66,7 @@ def without_network(source: Path) -> None:
     """Keep the pairing and event code, drop the parts that send requests."""
     path = source / Path(FOLDERS["source"]).name / "Sync.mc"
     text = path.read_text()
-    for start, end, between in (("    var last=", "function queueEvent", "}\n"),
+    for start, end, between in (("    var last=", "\n}", ""),  # the body of schedule()
                                 ("    function done", "    function pump", "    function done(state){}\n"),
                                 ("        try{Communications", "    function received", "    }\n")):
         first = text.index(start)
@@ -76,6 +76,16 @@ def without_network(source: Path) -> None:
 
 def passed(output: str) -> bool:
     return bool(re.search(r"^PASSED \(", output, re.MULTILINE)) and not re.search(r"^FAILED \(", output, re.MULTILINE)
+
+
+def batches(names: list[str], room: int = 700) -> list[list[str]]:
+    """The simulator cuts off a list of names near 1,000 characters, in the middle of one. No name at all means all tests."""
+    out = [[]]
+    for name in names:
+        if out[-1] and len(" ".join([*out[-1], name])) > room:
+            out.append([])
+        out[-1].append(name)
+    return out
 
 
 def run(folder: Path, device: str, names: list[str], only_compile: bool = False) -> bool:
@@ -99,9 +109,11 @@ def run(folder: Path, device: str, names: list[str], only_compile: bool = False)
     if only_compile:
         print(f"== {device}: compiled, {size} bytes", flush=True)
         return True
-    done = subprocess.run([CIQ_SIM, "run", program, device, "-t", *names], capture_output=True, text=True)
-    output = done.stdout + done.stderr
-    ok = done.returncode == 0 and passed(output)
+    output, ok = "", True
+    for some in batches(names):
+        done = subprocess.run([CIQ_SIM, "run", program, device, "--seconds", "400", "-t", *some], capture_output=True, text=True)
+        output += done.stdout + done.stderr
+        ok = ok and done.returncode == 0 and passed(done.stdout + done.stderr)
     print(f"== {device}: {'passed' if ok else 'FAILED'}\n{output}", flush=True)
     return ok
 

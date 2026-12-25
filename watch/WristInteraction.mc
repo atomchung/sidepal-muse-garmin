@@ -24,6 +24,16 @@ function queueChoice(id,index){
     dropKey("inbox");closeOpen();
     schedule();
 }
+// What the wearer did with the character today: poked it (0), fed it (1), called it over (2), or saw something swim by.
+// The next round tells Muse. Nothing that follows from heart rate, steps, sleep or energy may be counted here.
+function countPlay(kind,sight){
+    if(!syncEnabled() || readKey("watch")==null){return;}
+    var now=Time.now().value(),day=readKey("played");
+    if(day==null || day[4]<Time.today().value()){day=[0,0,0,[],0];}
+    if(sight==null){if(day[kind]<9999){day[kind]++;}}
+    else if(!among(day[3],sight)){day[3].add(sight);}
+    day[4]=now;saveKey("played",day);
+}
 class WristPlan {
     var plan=null,selected=null;
     function refresh(){
@@ -185,10 +195,10 @@ class WristFace extends WatchUi.WatchFace {
     // A question that folded by itself. It stays behind the dots until the next raise.
     var foldedId=null;
     var showed=false;
-    // The screen may light up when nobody looks. A line cut off at once has not had its turn.
+    // The screen may light up when nobody looks. A message cut off at once has not had its turn.
     function giveBack(){
         var n=readKey("count");
-        if(cue!=null && readable() && cue["id"]!=null && shown && !opened && n!=null && n>0 && System.getTimer()-started<3000){saveKey("count",n-1);}
+        if(cue!=null && cue["id"]!=null && shown && answered<0 && !opened && n!=null && n>0 && System.getTimer()-started<3000){saveKey("count",n-1);}
     }
     function showInbox(manual){
         pending=false;recall=false;
@@ -237,6 +247,15 @@ class WristFace extends WatchUi.WatchFace {
         saveKey("open",[cue["id"],viewId]);
         queueEvent(cue["id"],"view",{"viewId"=>viewId,"state"=>"shown"});
         schedule();
+    }
+    // Something from Muse is still to be read or answered. The dark screen may show that, never the words.
+    function unread(){
+        if(!syncEnabled() || readKey("watch")==null){return false;}
+        var now=Time.now().value(),item=readKey("next");
+        if(item!=null && item["expiresAt"]>now){return true;}
+        item=readKey("inbox");
+        if(item==null){item=readKey("lastText");}
+        return item!=null && item["text"]!=null && item["expiresAt"]>now;
     }
     function currentQuestion(){
         var cached=readKey("inbox");

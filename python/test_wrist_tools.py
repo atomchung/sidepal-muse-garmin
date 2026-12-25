@@ -296,6 +296,40 @@ class ToolTests(unittest.TestCase):
         self.relay.caps['performance'] = dict(mood(at(23)), look='vinyl')
         self.assertEqual(kit.run('turn')['watch']['look'], 'vinyl')
 
+    def test_what_the_user_did_with_the_character(self):
+        self.assertNotIn('played', kit.run('turn')['watch'])
+        self.relay.caps['played'] = dict(pokes=3, feeds=0, calls=1, saw=['crab'], at=at(13, 50))
+        turn = kit.run('turn')
+        told = turn['watch']['played']
+        self.assertEqual((told['new'], list(told['saw']), told['minutesAgo']), (dict(pokes=3, calls=1, saw=['crab']), ['crab'], 10))
+        self.assertTrue(any('watch.played' in step for step in turn['steps']))
+        kit.run('say', dict(requestId='s', text='你剛一直戳我', expression='eyeroll'))
+        self.assertNotIn('new', kit.run('turn')['watch']['played'])
+        self.relay.caps['played']['pokes'] = 5
+        self.relay.caps['played'].update(saw=['crab', 'whale'], at=at(13, 55))
+        self.assertEqual(kit.run('turn')['watch']['played']['new'], dict(pokes=2, saw=['whale']))
+        self.relay.caps['played'].update(pokes=1, calls=0)  # The next day.
+        self.assertEqual(kit.run('turn')['watch']['played']['new'], dict(pokes=1, saw=['crab', 'whale']))
+        # The crab passes a second time on the day that Muse wrote: only the time of the report changes.
+        self.relay.caps['played'] = same = dict(pokes=3, feeds=0, calls=1, saw=['crab'], at=at(13, 59))
+        self.assertNotIn('new', kit.run('turn')['watch']['played'])
+        same['at'] = at(13, 50)+86400  # A whole day later, by chance with the same counts.
+        self.assertEqual(kit.run('turn')['watch']['played']['new'], dict(pokes=3, calls=1, saw=['crab']))
+        # With the user's time zone, midnight decides, also when there is more of everything than on the day before.
+        kit.save_settings(dict(timezone='+08:00'))
+        same.update(pokes=5, at=at(23, 59))
+        self.assertEqual(kit.run('turn')['watch']['played']['new'], dict(pokes=2))
+        same['at'] = at(23, 59)+120
+        self.assertEqual(kit.run('turn')['watch']['played']['new'], dict(pokes=5, calls=1, saw=['crab']))
+
+    def test_a_watch_that_does_not_call_after_its_code(self):
+        self.relay.caps['watchCalled'] = False
+        self.assertNotIn('watch_silent', kit.hook_events())
+        with patch.object(kit, 'paired_at', lambda: int(kit.time.time())-kit.NO_CALL):
+            self.assertIn('watch_silent', kit.hook_events())
+            self.relay.caps['watchCalled'] = True
+            self.assertNotIn('watch_silent', kit.hook_events())
+
     def test_the_scene_the_user_last_saw(self):
         def told():
             turn = kit.run('turn')
@@ -596,7 +630,7 @@ class ToolTests(unittest.TestCase):
     def test_observe_keeps_its_fields(self):
         seen = kit.run('observe')
         self.assertEqual(set(seen), {'target', 'display', 'canReact', 'canBranch', 'state', 'results',
-                                     'performance', 'greeting', 'next', 'why', 'required', 'quiet', 'level', 'look'})
+                                     'performance', 'greeting', 'next', 'why', 'required', 'quiet', 'level', 'look', 'played', 'called'})
         self.relay.state['busy'] = True  # An open message can be replaced.
         self.assertEqual(kit.run('observe')['why'], 'ready')
         del self.relay.state['lastMessage']  # A relay that does not say so keeps the open one.

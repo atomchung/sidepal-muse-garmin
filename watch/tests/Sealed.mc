@@ -44,3 +44,14 @@ function setupSeal(){
     newKeys();var first=readKey("public");newKeys();
     return toBytes(first).size()==64 && !first.equals(readKey("public")) && toBytes(readKey("private")).size()==32;
 }
+// Pairing again leaves none of the old keys, so the first line of the new pairing opens.
+(:test) function pairingAgainReadsTheFirstLine(logger){
+    newKeys();agreeKeys(ASSISTANT_KEY);saveKey("watch","old");
+    var line="s1.IrIasr6U2R4/F0kpXXb8RG2Qr9W+1TIhN0M6oIkEKpnbQuz/lU1HuceZXKBNZLyg0VxlduTK+UDQHbGskkE+eHwJkQdxuB4f/98oMJZfaOe8s1eicJMcY//dR+58L5It";
+    Test.assert(!openWords({"text"=>line})); // Sealed for another watch.
+    forgetPairing();
+    Test.assert(readKey("seal")==null && readKey("public")==null && readKey("watch")==null);
+    setupSeal();agreeKeys(ASSISTANT_KEY);
+    var item={"text"=>line};
+    return openWords(item) && item["text"].equals("Hi");
+}

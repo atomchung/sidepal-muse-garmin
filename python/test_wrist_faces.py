@@ -178,6 +178,21 @@ class SealTests(unittest.TestCase):
         self.client.call('/interactions/express')  # Refused for good.
         self.assertNotIn('held', self.kept())
 
+    def test_a_watch_that_paired_anew_reads_the_first_line(self):
+        """Old keys are left on both sides. Neither may seal or open with them."""
+        self.state = dict(watchCalled=True, watchKey=tool.public_of(self.watch))
+        self.client.call('/interactions/express')
+        self.say('a')
+        old = self.kept()['keys']
+        self.watch = tool.new_private()
+        self.state = dict(watchCalled=True, watchKey=tool.public_of(self.watch))
+        self.pair_again()
+        self.client.call('/interactions/express')
+        self.say('b')
+        self.assertNotEqual(self.kept()['keys'], old)
+        mine = tool.public_of(self.watch)
+        self.assertEqual(tool.unseal(tool.agree(self.watch, mine, self.key, self.key), self.sent[-1][1]['text']), dict(text='secret'))
+
     def test_half_a_new_pairing_leaves_the_old_one_encrypted(self):
         self.state = dict(watchCalled=True, watchKey=tool.public_of(self.watch))
         self.client.call('/interactions/express')
@@ -342,14 +357,26 @@ class ReadTests(unittest.TestCase):
         posted = b''.join(body or b'' for body in self.bodies).decode()
         self.assertFalse([word for word in ('bond', 'joke', '番茄', '冒芽') if word in posted or json.dumps(word)[1:-1] in posted])
         self.asked.clear()
-        for bad in ({}, None, 'joke', dict(joke=''), dict(joke='x'*41), dict(arc=dict(next='x')), dict(arc=dict(topic='x', step=1)), dict(joke='x', mood=1)):
+        for bad in ({}, None, 'joke', dict(joke=''), dict(joke='x'*41), dict(arc=dict(next='x')), dict(arc=dict(topic='x', step=1)), dict(arc=dict(topic='x', out='算了')), dict(joke='x', mood=1)):
             with self.assertRaises(ValueError, msg=bad):
                 self.write('say', bond=bad)
         self.assertEqual(self.asked, [])
+        self.write('ask', choices=['活', '翻篇吧'], bond=dict(arc=dict(story, out='翻篇吧')))
+        self.assertEqual(tool.shared_bond()['arc']['out'], '翻篇吧')
         self.write('say', bond=dict(arc=None))
         self.assertIsNone(tool.route(['turn'])['bond']['arc'])
         with patch.object(tool, 'keep_bond', side_effect=OSError('full')):
             self.assertEqual(self.write('say', bond=dict(joke='五'))['status'], 'accepted')
+
+    def test_a_story_ends_with_the_choice_that_drops_it(self):
+        now = int(tool.time.time())
+        for answer, over in (('有', False), ('翻篇吧', True)):
+            tool.write_file(Path(tool.Path.home())/'.config'/'pacepal-wink'/'history.jsonl', json.dumps(
+                dict(id='q', at=now-60, text='冒芽了沒', choices=['有', '翻篇吧'], shown=True, open=False, answer=answer))+'\n')
+            tool.write_file(tool.ROOT/'bond.json', json.dumps(dict(jokes=[], arc=dict(topic='番茄', out='翻篇吧', since=now-60, last=['wink', 'q']))))
+            bond = tool.route(['turn'])['bond']
+            self.assertEqual(bond['arc'] is None, over)
+            self.assertEqual('drops it' in bond.get('ended', {}).get('why', ''), over)
 
     def test_a_story_ends_when_nobody_answers_or_after_two_days(self):
         now = int(tool.time.time())

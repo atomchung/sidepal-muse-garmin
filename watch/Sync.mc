@@ -18,7 +18,7 @@ import Toybox.Lang;
 (:background) function forgetPairing(){
     var keys=["tickle","replyTiming","replyReceipt","open","closedId","greetAt","lastText","performance",
               "watch","device","events","inbox","next","attempt","digits","ownCode","joined","syncedAt","look","wakes",
-              "private","public","seal","refused"];
+              "private","public","seal","refused","acked","tries","played","told"];
     for(var i=0;i<keys.size();i++){dropKey(keys[i]);}
 }
 // Muse may redeem a code while the watch is out of reach. The credential waits a day at the relay,
@@ -46,12 +46,26 @@ import Toybox.Lang;
     try{Background.registerForTemporalEvent(new Time.Moment(now));}
     catch(e){Background.registerForTemporalEvent(new Time.Duration(300));}
 }
+// The face alone writes "events", and the background round alone writes "acked", the marks of those that are
+// through. Both may run at the same moment, and neither can save an old list over what the other has just added.
+(:background) function markOf(event){
+    if(event[1].equals("choice")){return event[0];}
+    return event[2]["viewId"]+event[2]["state"]+(event.size()>4?"read":"");
+}
+(:background) function among(list,item){
+    for(var i=0;list!=null && i<list.size();i++){if(item.equals(list[i])){return true;}}
+    return false;
+}
+(:background) function waiting(){
+    var all=readKey("events"),acked=readKey("acked"),left=[];
+    for(var i=0;all!=null && i<all.size();i++){if(!among(acked,markOf(all[i]))){left.add(all[i]);}}
+    return left;
+}
 // When it happened comes with it. A choice keeps this local; a view reports it, since it may arrive much later.
 function queueEvent(id,op,body){addEvent([id,op,body,Time.now().value()]);}
 function addEvent(event){
     if(!syncEnabled()){return;}
-    var queue=readKey("events");
-    if(queue==null){queue=[];}
+    var queue=waiting();
     // Out of reach for long, only the latest displays are kept. An answer is never dropped.
     for(var i=0;i<queue.size() && queue.size()>=12;i++){
         if(queue[i][1].equals("view")){
@@ -82,8 +96,29 @@ class Sync extends System.ServiceDelegate {
         var look=readKey("look");
         return look==null?"":"&look="+look[0]+"&lookAt="+look[1];
     }
+    // What the wearer did with the character today. See python/wrist_core.py, read_visit. No
+    // number of Garmin's is in it.
+    function playedToday(){
+        var s="",day=readKey("played");
+        if(day!=null && day[4]>=Time.today().value()){
+            s+="&played="+day[0]+"."+day[1]+"."+day[2]+"&playedAt="+day[4];
+            for(var i=0;i<day[3].size();i++){s+=(i==0?"&saw=":".")+day[3][i];}
+        }
+        return s;
+    }
+    // Rounds that ran since the last good one, without this one. After a long silence they tell a phone out of reach,
+    // where the rounds go on and fail, from a face that was not running.
+    function missed(){
+        var n=readKey("tries");
+        return n==null || n<2?"&missed=0":"&missed="+(n-1);
+    }
     // Register the next round before the transfer. A round the system ends early still has a successor.
-    function onTemporalEvent(){wristTrace("timer",0);keepPolling();pump();}
+    function onTemporalEvent(){
+        wristTrace("timer",0);keepPolling();
+        var n=readKey("tries");
+        saveKey("tries",n==null?1:n<999?n+1:n);
+        pump();
+    }
     function done(state){
         wristTrace("done."+state,ran);
         keepPolling(); // The credential may have arrived during this round.
@@ -109,8 +144,8 @@ class Sync extends System.ServiceDelegate {
             verb=Communications.HTTP_REQUEST_METHOD_POST;
         }else{
             headers["Authorization"]="Bearer "+token;
-            var events=readKey("events");
-            if(events!=null && events.size()>0){
+            var events=waiting();
+            if(events.size()>0){
                 // A choice is valid without a view receipt. Prioritize even legacy queues.
                 for(var i=0;i<events.size() && sent==null;i++){
                     if(events[i][1].equals("choice")){sent=events[i];}
@@ -127,7 +162,7 @@ class Sync extends System.ServiceDelegate {
                 var cached=readKey("inbox");
                 if(cached!=null && cached["expiresAt"]<=Time.now().value()){dropKey("inbox");}
                 // level says which names this face knows. See LEVEL in python/wrist_core.py.
-                op="get";path+="?surface=face&express=1&sequence=1&branches=1&reactions=1&level=2"+seenLook();
+                op="get";path+="?surface=face&express=1&sequence=1&branches=1&reactions=1&level=2"+seenLook()+playedToday()+missed();
             }
         }
         ran++;
@@ -136,21 +171,24 @@ class Sync extends System.ServiceDelegate {
     // A choice may arrive while a request is in flight. Do not wait for another
     // timer or re-cache the question from a stale GET response.
     function pendingChoice(){
-        var q=readKey("events");
-        if(q!=null){
-            for(var i=0;i<q.size();i++){
-                if(q[i][1].equals("choice")){return true;}
-            }
-        }
+        var q=waiting();
+        for(var i=0;i<q.size();i++){if(q[i][1].equals("choice")){return true;}}
         return false;
     }
     // A line that has been on screen, while the relay does not know that yet.
     function reported(id){
-        var q=readKey("events");
-        for(var i=0;q!=null && i<q.size();i++){
-            if(q[i][0].equals(id)){return true;}
-        }
+        var q=waiting();
+        for(var i=0;i<q.size();i++){if(q[i][0].equals(id)){return true;}}
         return false;
+    }
+    // These events are done with. A mark goes once the face has taken its event off the list.
+    function acknowledge(marks){
+        var all=readKey("events"),old=readKey("acked");
+        for(var i=0;all!=null && i<all.size();i++){
+            var mark=markOf(all[i]);
+            if(among(old,mark) && !among(marks,mark)){marks.add(mark);}
+        }
+        saveKey("acked",marks);
     }
     // Whether a refusal ends this pairing. The relay says so in words. Something between it and the watch
     // can refuse as well, and a watch may pass on the number alone: that counts after an hour without one good reply.
@@ -228,7 +266,7 @@ class Sync extends System.ServiceDelegate {
             }
             if(op.equals("get")){
                 fetched=true;
-                saveKey("syncedAt",Time.now().value());
+                saveKey("syncedAt",Time.now().value());dropKey("tries");
                 if(data.hasKey("performance")){
                     var plan=data["performance"];
                     if(plan==null){dropKey("performance");}
@@ -257,8 +295,7 @@ class Sync extends System.ServiceDelegate {
                     send("presence/intent",payload,h,Communications.HTTP_REQUEST_METHOD_PUT);
                     return;
                 }
-                var left=readKey("events");
-                if(ran<5 && left!=null && left.size()>0){pump();return;}
+                if(ran<5 && waiting().size()>0){pump();return;}
                 done("linked");return;
             }
         }else if(!hopeless(code,data)){
@@ -281,23 +318,17 @@ class Sync extends System.ServiceDelegate {
                 inbox["expiresAt"]=data["expiresAt"];saveKey("inbox",inbox);
             }
         }
-        var queue=readKey("events");
-        if(queue!=null && queue.size()>0){
-            if(op.equals("choice")){
-                // Of the views still waiting for this question, only the first display says anything new.
-                var keep=[];var seen=false;
-                for(var j=0;j<queue.size();j++){
-                    var e=queue[j];
-                    if(!e[0].equals(sent[0])){keep.add(e);}
-                    else if(!seen && e[1].equals("view") && e[2]["state"].equals("shown")){keep.add(e);seen=true;}
-                }
-                saveKey("events",keep);
-            }else if(queue[0][0].equals(sent[0]) && queue[0][1].equals("view")
-                    && queue[0][2]["viewId"].equals(sent[2]["viewId"])
-                    && queue[0][2]["state"].equals(sent[2]["state"])){
-                saveKey("events",queue.slice(1,queue.size()));
+        var marks=[markOf(sent)];
+        if(op.equals("choice")){
+            // Of the views still waiting for this question, only the first display says anything new.
+            var queue=waiting(),seen=false;
+            for(var j=0;j<queue.size();j++){
+                var e=queue[j];
+                if(!e[0].equals(sent[0]) || !e[1].equals("view")){continue;}
+                if(!seen && e[2]["state"].equals("shown")){seen=true;}else{marks.add(markOf(e));}
             }
         }
+        acknowledge(marks);
         if(ran<5){pump();}else{done("sent");}
     }
 }

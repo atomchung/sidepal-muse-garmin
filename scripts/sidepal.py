@@ -31,6 +31,12 @@ LOOKS = dict(
 )
 # What the watch wears from each hour of the day while Muse has not chosen a look.
 LOOK_HOURS = ((6, 'day'), (17, 'eve'), (19, 'night'))
+# What drifts past by itself while the screen is lit. The watch names what it showed today.
+SIGHTS = dict(whale='A whale glided past far behind; the character hid on the sea floor.',
+              school='A school of small fish came through; the character swam along.',
+              crab='A crab walked in, showed its claws and left; the character kept its distance.',
+              jelly='A jellyfish rose and sank; the character watched it.',
+              bottle='A message in a bottle drifted past; the character pushed it with its nose.')
 # A watch reports its level with every sync. Raise it, here and in Sync.mc, when a face learns a name.
 LEVEL = 2
 SINCE = dict(dash=1, nuzzle=1, feed=1, day=1, night=1, pool=1, vinyl=1, more=1, hold=1,
@@ -60,7 +66,7 @@ WINK = dict(
     target='Wink', ref='wink-main', label='金魚', moods=True, device='fr57047mm',
     text=24, choice=5, textWidthPx=300, choiceWidthPx=88,  # Tool policy, not pixel guarantees.
     replies=True, more=RELAY_LIMITS['more'], hold=HOLD_LIMIT,
-    expressions=EXPRESSIONS, actions=ACTIONS, looks=LOOKS, lookHours=LOOK_HOURS, since=SINCE,
+    expressions=EXPRESSIONS, actions=ACTIONS, looks=LOOKS, lookHours=LOOK_HOURS, sights=SIGHTS, since=SINCE,
     gestures=dict(
         greet=dict(action='approach', expression='smile'),
         tease=dict(action='seek', expression='suppress_laugh'),
@@ -82,8 +88,9 @@ def check_face(face):
                 and re.fullmatch('[a-z][a-z0-9-]{0,40}-main', face['ref'])
                 and all(type(face[k]) is int and COMMON_LIMITS[k] <= face[k] <= RELAY_LIMITS[k] for k in ('text', 'choice'))
                 and face.get('more', 0) in (0, RELAY_LIMITS['more']) and 0 <= face.get('hold', 0) <= HOLD_LIMIT
-                and actions and names(actions) and names(expressions) and names(face.get('looks', ()))
-                and all(isinstance(t, str) and t for d in (actions, face.get('looks', {})) for t in d.values())
+                and actions and names(actions) and names(expressions)
+                and all(names(face.get(k, ())) for k in ('looks', 'sights'))
+                and all(isinstance(t, str) and t for d in (actions, *(face.get(k, {}) for k in ('looks', 'sights'))) for t in d.values())
                 and (not expressions or 'deadpan' in expressions and set(expressions) <= set(EXPRESSIONS))
                 and set(face['gestures']) == set(REACTIONS)
                 and len({(g['action'], g.get('expression')) for g in face['gestures'].values()}) == len(REACTIONS)
@@ -127,9 +134,10 @@ def abilities(level, face=WINK):
 
     def limit(name):
         return face.get(name, 0) if known((name,)) else 0
-    actions, looks = face.get('actions', {}), face.get('looks', {})
-    return dict(expressions=known(face.get('expressions', ())), actions={k: actions[k] for k in known(actions)},
-                looks={k: looks[k] for k in known(looks)}, more=limit('more'), hold=limit('hold'))
+    def told(name):
+        return {k: face.get(name, {})[k] for k in known(face.get(name, {}))}
+    return dict(expressions=known(face.get('expressions', ())), actions=told('actions'), looks=told('looks'),
+                more=limit('more'), hold=limit('hold'))
 
 
 def vibes(can, face=WINK):
@@ -418,6 +426,24 @@ def greeting_offer(state, results):
             or revision < 1 or not now - GREETING_KEPT < when <= now + 60 or now >= expiry):
         return None
     return dict(requestId='greet-'+str(revision), occurredAt=when, minutesAgo=max(0, now - when)//60, expiresAt=expiry)
+
+
+PLAYED = ('pokes', 'feeds', 'calls')  # Holds on the character, food dropped in, holds on the water. Today, by the watch's own day.
+
+
+def read_visit(query, face, now):
+    """What a watch says when it calls: where its wearer last saw the character, and what they did with it
+    today. query: its parameters as plain text. Each is None when it says nothing or
+    names what the face does not have, which is no reason to hold back a message. Counts and names only: nothing here
+    comes from a sensor, and no face may add such a thing."""
+    def when(key):
+        return min(int(query[key]), now) if re.fullmatch('[0-9]{1,10}', query.get(key, '')) else None
+    at = when('lookAt')
+    told = dict(look=dict(name=query['look'], at=at) if query.get('look') in face.get('looks', {}) and at is not None else None)
+    counts, at = re.fullmatch(r'([0-9]{1,4})\.([0-9]{1,4})\.([0-9]{1,4})', query.get('played', '')), when('playedAt')
+    saw = [name for name in face.get('sights', {}) if name in query.get('saw', '').split('.')]
+    told['played'] = dict(zip(PLAYED, map(int, counts.groups())), saw=saw, at=at) if counts and at is not None else None
+    return told
 
 
 """Words that only the assistant and the watch can read. The relay between them stores and forwards what it cannot open.
@@ -1104,7 +1130,7 @@ def toolkit(client):
     def given_otherwise(op, fields):
         """Whether the journal knows this requestId for something else than these fields."""
         return any(row.get('requestId')==fields['requestId'] and 'error' not in row
-                   and {k:v for k,v in row.items() if k not in ('at','target','id')}!=summary(op,fields) for row in recent(0))
+                   and {k:v for k,v in row.items() if k not in ('at','target','id','played')}!=summary(op,fields) for row in recent(0))
 
 
     def last_vibes(count):
@@ -1121,6 +1147,36 @@ def toolkit(client):
         """The expressions of the last lines. They are not offered either, or most lines come with the same one."""
         lines = [row['expression'] for row in recent(0) if row.get('op') in TALK and 'expression' in row and 'error' not in row]
         return lines[-count:] if count else []
+
+
+    def another_day(before,now):
+        """Whether the watch, which starts over every day, has done so between two reports of what the user did."""
+        if any(now[k]<before.get(k,0) for k in PLAYED) or set(before.get('saw',()))-set(now['saw']):
+            return True
+        then,name=before.get('at',now['at']),load_settings().get('timezone')
+        if not name:  # Without the user's midnight, only a whole day is sure.
+            return now['at']-then>=86400
+        from datetime import datetime
+        return datetime.fromtimestamp(then,zone(name)).date()!=datetime.fromtimestamp(now['at'],zone(name)).date()
+
+
+    def played(seen):
+        """What the user did with the character today and how much of it came after Muse last wrote, or None."""
+        now=seen.get('played')
+        if not now:
+            return None
+        before=next((row['played'] for row in reversed(recent(0)) if 'played' in row),{})
+        if before and another_day(before,now):
+            before={}
+        fresh={k:n for k in PLAYED if (n:=now[k]-before.get(k,0))}
+        sights=face_data().get('sights',{})
+        seen_new=[name for name in now['saw'] if name in sights and name not in before.get('saw',())]
+        out={k:now[k] for k in PLAYED}
+        if fresh or seen_new:
+            out['new']=dict(fresh,**({'saw':seen_new} if seen_new else {}))
+        if now['saw']:
+            out['saw']={name:sights[name] for name in now['saw'] if name in sights}
+        return dict(out,minutesAgo=max(0,(seen['state'].get('now') or now['at'])-now['at'])//60)
 
 
     def moment(state):
@@ -1144,6 +1200,7 @@ def toolkit(client):
         step=next_step(state,results,hush,required)
         return dict(level=info.get('level') or 0,target=current['target'],display=current['display'],canReact=info.get('canReact') is True,
                     canBranch=info.get('canBranch') is True,state=state,results=results,performance=info.get('performance'),look=info.get('look'),
+                    played=info.get('played'),called=info.get('watchCalled'),
                     greeting=greeting_offer(state,results) if step in ('ready','perform','speak') else None,next=step,
                     why=next_reason(state,results,hush,required),required=required,quiet=quiet)
 
@@ -1261,6 +1318,12 @@ def toolkit(client):
                'with the mood or stage that has it. Never choose it from guessed health, sleep or activity.')
 
 
+    PLAY_RULE=('watch.played is what the user did with the character today: pokes are holds on it, feeds is food dropped in, calls are holds on the water '
+               'that bring it over, saw is what drifted past while they watched, new is what came after you last wrote. It means they were there and '
+               'playing, and it is neither an answer nor a sign of how they are. You may pick up on what is new, once, as a remark about yourself. '
+               'Never count it up to them like a report, and never miss it out loud when there is none.')
+
+
     SCENE_RULE='watch.lastSeen is where the user last saw the character. A line may pick up from there. It says nothing about the user.'
 
 
@@ -1301,7 +1364,7 @@ def toolkit(client):
 
 
     def before_writing(seen):
-        return BEFORE_WRITING+([SCENE_RULE] if last_seen(seen) else [])
+        return BEFORE_WRITING+([SCENE_RULE] if last_seen(seen) else [])+([PLAY_RULE] if seen.get('played') else [])
 
 
     def steps(seen):
@@ -1375,6 +1438,9 @@ def toolkit(client):
             scene=last_seen(seen)
             if scene:
                 face['lastSeen']=scene
+        done=played(seen)
+        if done:
+            face['played']=done
         # The whole record goes out when Muse is about to write.
         told=dict(history=history()) if seen['next'] in ('speak','ready','perform') else {}
         return dict(told,target=seen['target'],next=seen['next'],why=seen['why'],required=seen['required'],quiet=seen['quiet'],
@@ -1440,6 +1506,8 @@ def toolkit(client):
             return []
         seen=observe(MOOD_MARGIN)
         keys=answered(seen['results'])
+        if seen['called'] is False and int(time.time())-paired_at()>=NO_CALL:
+            keys.append('watch_silent')
         if worn and since_look()>=CHECK_GAP:
             keys.append('check_due')
         press=greeting_offer(seen['state'],[])  # A question that ran out does not hide it. That wakes nobody.
@@ -1448,6 +1516,13 @@ def toolkit(client):
         if seen['required'] and (worn or seen['required']=='reply'):
             keys.append(seen['required']+'_due')
         return keys
+
+
+    NO_CALL=360  # A watch with its phone nearby calls within this long: Garmin lets it try every five minutes.
+
+
+    def paired_at():
+        return next((row['at'] for row in reversed(recent(0)) if row.get('op')=='pair'),int(time.time()))
 
 
     def fresh_events(path, events, missing=(), attended=False):
@@ -1583,7 +1658,7 @@ def toolkit(client):
                         continue  # An earlier try of this command brought its mood. What a vibe stands for can change in between, with what the watch reports.
                     note(dict(summary(name,part),error=info['error']))
                     raise Refused(info) from None
-                note(dict(summary(name,part),id=sent.get('id',sent.get('interactionId'))))
+                note(dict(summary(name,part),id=sent.get('id',sent.get('interactionId')),**({'played':{k:seen['played'][k] for k in (*PLAYED,'saw','at')}} if seen['played'] else {})))
             looked()
             return dict(target=profile()['target'],status='accepted',requestId=body['requestId'],
                         id=sent.get('id',sent.get('interactionId')),expiresAt=sent.get('expiresAt'),
@@ -1598,7 +1673,7 @@ def toolkit(client):
     return SimpleNamespace(run=run, writes=writes, preview=preview, client=client, explain=explain, recent=recent, kept=kept, log_results=log_results, hook_events=hook_events, answered=answered, fresh_events=fresh_events, since_look=since_look, quiet_status=quiet_status, pair=pair, zone=zone, load_settings=load_settings)
 
 
-HOME_ENTRY = json.loads('{"url": "https://sidepal.paceandstaystrong.com", "ref": "wink-main", "face": {"target": "Wink", "ref": "wink-main", "label": "金魚", "moods": true, "device": "fr57047mm", "text": 24, "choice": 5, "textWidthPx": 300, "choiceWidthPx": 88, "replies": true, "more": 90, "hold": 8, "expressions": ["grumpy", "surprised", "smile", "wink", "laugh", "sleepy", "eyeroll", "deadpan", "raise_brow", "suppress_laugh", "resigned", "blank", "melt", "play_dead", "peek_dead"], "actions": {"idle": "Swims around the lower half.", "dash": "Swims quick laps.", "approach": "Comes up close below the time.", "seek": "Bobs and blows bubbles.", "play": "Spins around.", "rest": "Sinks low and dozes.", "retreat": "Backs away and gets small.", "nuzzle": "Turns to the user, comes close, nuzzles and swims back. The expression shows afterwards.", "feed": "Eats a pellet. The expression shows afterwards."}, "looks": {"day": "Plain sea in daylight. The user has just got up, or you want to end an earlier look.", "eve": "Evening sea at sunset. The user winds down after the day, or tells you about a sunset or a walk home.", "night": "Night sea. The user says they are going to bed or taking a nap. Suits sleepy.", "pool": "Swimming pool, a yellow fish in a swim ring and sunglasses. The user is off or happy: work is done, a deadline is met, a weekend, a holiday, good news, after a workout they told you about.", "vinyl": "Spinning record, a cream fish with headphones. The user is busy concentrating, racing a deadline, listening to music or wants to be left alone. Suits deadpan, raise_brow, suppress_laugh or resigned. Not for anger."}, "lookHours": [[6, "day"], [17, "eve"], [19, "night"]], "since": {"dash": 1, "nuzzle": 1, "feed": 1, "day": 1, "night": 1, "pool": 1, "vinyl": 1, "more": 1, "hold": 1, "melt": 2, "play_dead": 2, "peek_dead": 2, "eve": 2}, "gestures": {"greet": {"action": "approach", "expression": "smile"}, "tease": {"action": "seek", "expression": "suppress_laugh"}, "celebrate": {"action": "play", "expression": "laugh"}, "relax": {"action": "rest", "expression": "sleepy"}, "leave": {"action": "retreat", "expression": "eyeroll"}}}}')
+HOME_ENTRY = json.loads('{"url": "https://sidepal.paceandstaystrong.com", "ref": "wink-main", "face": {"target": "Wink", "ref": "wink-main", "label": "金魚", "moods": true, "device": "fr57047mm", "text": 24, "choice": 5, "textWidthPx": 300, "choiceWidthPx": 88, "replies": true, "more": 90, "hold": 8, "expressions": ["grumpy", "surprised", "smile", "wink", "laugh", "sleepy", "eyeroll", "deadpan", "raise_brow", "suppress_laugh", "resigned", "blank", "melt", "play_dead", "peek_dead"], "actions": {"idle": "Swims around the lower half.", "dash": "Swims quick laps.", "approach": "Comes up close below the time.", "seek": "Bobs and blows bubbles.", "play": "Spins around.", "rest": "Sinks low and dozes.", "retreat": "Backs away and gets small.", "nuzzle": "Turns to the user, comes close, nuzzles and swims back. The expression shows afterwards.", "feed": "Eats a pellet. The expression shows afterwards."}, "looks": {"day": "Plain sea in daylight. The user has just got up, or you want to end an earlier look.", "eve": "Evening sea at sunset. The user winds down after the day, or tells you about a sunset or a walk home.", "night": "Night sea. The user says they are going to bed or taking a nap. Suits sleepy.", "pool": "Swimming pool, a yellow fish in a swim ring and sunglasses. The user is off or happy: work is done, a deadline is met, a weekend, a holiday, good news, after a workout they told you about.", "vinyl": "Spinning record, a cream fish with headphones. The user is busy concentrating, racing a deadline, listening to music or wants to be left alone. Suits deadpan, raise_brow, suppress_laugh or resigned. Not for anger."}, "lookHours": [[6, "day"], [17, "eve"], [19, "night"]], "sights": {"whale": "A whale glided past far behind; the character hid on the sea floor.", "school": "A school of small fish came through; the character swam along.", "crab": "A crab walked in, showed its claws and left; the character kept its distance.", "jelly": "A jellyfish rose and sank; the character watched it.", "bottle": "A message in a bottle drifted past; the character pushed it with its nose."}, "since": {"dash": 1, "nuzzle": 1, "feed": 1, "day": 1, "night": 1, "pool": 1, "vinyl": 1, "more": 1, "hold": 1, "melt": 2, "play_dead": 2, "peek_dead": 2, "eve": 2}, "gestures": {"greet": {"action": "approach", "expression": "smile"}, "tease": {"action": "seek", "expression": "suppress_laugh"}, "celebrate": {"action": "play", "expression": "laugh"}, "relax": {"action": "rest", "expression": "sleepy"}, "leave": {"action": "retreat", "expression": "eyeroll"}}}}')
 
 """One Muse, every face its user wears. wrist_pack.py puts this file after the core and the toolkit.
 
@@ -1639,7 +1714,11 @@ FACE_HINTS = {
 
 
 EXPIRED = 'Tell the user once, in the chat, that the face named before :pairing_expired needs a new pairing code. They hold the watch face for it, or choose Pair again in its phone settings when the watch offers none. Run pair when they give it.'
+SILENT_WATCH = 'Tell the user once, in the chat, that the code is in but the watch has not connected. Ask them to keep the phone next to the watch with Bluetooth on and Garmin Connect open, and to hold the bubble of the fish until six digits show: do they match the ones you got? If not, run pair with the ones on the watch.'
 UNREACHABLE = 'Tell the user once, in the chat, that the watch service has not answered for a while. The pairing is kept; nothing to do.'
+
+# Events that the user hears about in the chat. Every other one means: run turn.
+SPOKEN_ALOUD = ((':pairing_expired', EXPIRED), (':watch_silent', SILENT_WATCH), ('relay:unreachable', UNREACHABLE))
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -1677,7 +1756,7 @@ def request(url, method='GET', body=None, key=None):
 
 
 def ask_relay(url, method, body, key):
-    headers = {'User-Agent': 'WristTools/1.0', 'Content-Type': 'application/json'}
+    headers = {'User-Agent': 'WristTools/'+RELEASE, 'Content-Type': 'application/json'}
     if key:
         headers['Authorization'] = 'Bearer '+key
     data = None if body is None else json.dumps(body).encode()
@@ -1937,23 +2016,27 @@ def current_facts(where, now=None):
     return lines[-FACTS_SHOWN:]
 
 
-BOND_LIMITS = dict(joke=40, topic=40, next=80)
+# The relay counts, per day and without saying whose, how questions of each release do.
+RELEASE = '1.2.3'
+
+BOND_LIMITS = dict(joke=40, topic=40, next=80, out=40)
 BOND_NOTE = ('Yours and the user\'s, kept on this computer only. Optional field "bond" in say or ask: {"joke": "<up to 40 characters>"} keeps a joke that '
              'the user has played along with; the latest three stay. {"arc": {"topic": "<up to 40>", "next": "<how it may go on, up to 80>"}} starts '
              'a small story between you two out of something the user told you or picked, one at a time and for two days at most. Give arc with '
-             'every line that goes on with it, and {"arc": null} to end it. It also ends when the user sees a question of it and does not tap.')
+             'every line that goes on with it, and {"arc": null} to end it. It also ends when the user sees a question of it and does not tap. '
+             'In ask, "out" beside topic names the choice that drops the subject, such as "Let it go": picking it ends the story at once.')
 
 
-def check_bond(value):
+def check_bond(value, choices=()):
     """What one message adds to what Muse and the user share."""
     def line(fields, name):
         text = fields.get(name)
         return isinstance(text, str) and text.isprintable() and 0 < len(text.strip()) <= BOND_LIMITS[name]
     arc = value.get('arc') if isinstance(value, dict) else None
     require(isinstance(value, dict) and value and not set(value)-{'joke', 'arc'} and ('joke' not in value or line(value, 'joke'))
-            and (arc is None or isinstance(arc, dict) and not set(arc)-{'topic', 'next'} and line(arc, 'topic')
-                 and ('next' not in arc or line(arc, 'next'))),
-            'bond takes {"joke": "..."} of up to 40 characters, {"arc": {"topic": "...", "next": "..."}} of up to 40 and 80, or {"arc": null}')
+            and (arc is None or isinstance(arc, dict) and not set(arc)-{'topic', 'next', 'out'} and line(arc, 'topic')
+                 and ('next' not in arc or line(arc, 'next')) and ('out' not in arc or arc['out'] in (choices or ()))),
+            'bond takes {"joke": "..."} of up to 40 characters, {"arc": {"topic": "...", "next": "..."}} of up to 40 and 80, or {"arc": null}. "out" beside topic is one of the choices')
     return value
 
 
@@ -2120,11 +2203,13 @@ class Faces:
         row = self.kits[face].kept().get(item, {}) if face in self.kits else {}
         left = arc['since']+ARC_LASTS-int(time.time())
         ignored = row.get('choices') and row.get('shown') and 'answer' not in row and not row.get('open')
-        if left > 0 and not ignored:
+        dropped = arc.get('out') is not None and row.get('answer') == arc['out']
+        if left > 0 and not ignored and not dropped:
             told = {k: arc[k] for k in ('topic', 'next') if k in arc}
             return dict(bond, arc=dict(told, hoursLeft=-(-left//3600)), how=BOND_NOTE)
         write_file(ROOT/'bond.json', json.dumps(dict(bond, arc=None), ensure_ascii=False))
-        return dict(bond, arc=None, ended=dict(topic=arc['topic'], why='The user saw your last question about it and did not tap. Let it rest.'
+        return dict(bond, arc=None, ended=dict(topic=arc['topic'], why='The user picked the choice that drops it. Say something else, and do not bring it up again.'
+                                               if dropped else 'The user saw your last question about it and did not tap. Let it rest.'
                                                if ignored else 'Two days are over. Let it rest.'), how=BOND_NOTE)
 
     def worn(self):
@@ -2174,9 +2259,9 @@ class Faces:
     def signal(self, events, attended=False):
         """The events not signalled before, with what to do about each kind."""
         fresh = self.kits[self.paired[0]].fresh_events(ROOT/'hook-signalled.json', sorted(events), self.missing, attended)
-        steps = [text for ending, text in ((':pairing_expired', EXPIRED), ('relay:unreachable', UNREACHABLE))
+        steps = [text for ending, text in SPOKEN_ALOUD
                  if any(event.endswith(ending) for event in fresh)]
-        if any(not event.endswith((':pairing_expired', 'relay:unreachable')) for event in fresh):
+        if any(not event.endswith(tuple(ending for ending, _ in SPOKEN_ALOUD)) for event in fresh):
             steps.append('Run turn and follow its steps.')
         return dict(wake=fresh, next=' '.join(steps)) if fresh else None
 
@@ -2200,9 +2285,11 @@ class Faces:
         return next((name for name, rows in self.rows.items() if any(row.get('id') == item for row in rows)), self.active)
 
     def listed(self):
-        offered = directory()
+        offered, now, seen = directory(), int(time.time()), self.state.get('seen') or {}
         return dict(active=self.active,
-                    faces={name: dict(label=label_of(entry), paired=name in self.paired) for name, entry in self.entries.items()},
+                    faces={name: dict(label=label_of(entry), paired=name in self.paired,
+                                      **({'watchCalledMinutesAgo': max(0, now-seen[name])//60} if name in self.paired and name in seen else {}))
+                           for name, entry in self.entries.items()},
                     available={name: row['label'] for name, row in offered.items() if name not in self.entries})
 
 
@@ -2210,7 +2297,7 @@ def part_bond(op, fields):
     """A message without its bond, and the bond. It stays on this computer."""
     if op not in ('say', 'ask') or not isinstance(fields, dict) or 'bond' not in fields:
         return fields, None
-    return {k: v for k, v in fields.items() if k != 'bond'}, check_bond(fields['bond'])
+    return {k: v for k, v in fields.items() if k != 'bond'}, check_bond(fields['bond'], fields.get('choices'))
 
 
 def route(args):

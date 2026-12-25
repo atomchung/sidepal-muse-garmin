@@ -239,7 +239,7 @@ G.System = {
   getDeviceSettings: () => ({ is24Hour: false, temperatureUnits: 0, screenWidth: 454, screenHeight: 454, requiresBurnInProtection: process.env.FACE_MIP !== '1' }), getSystemStats: () => ({ battery: 50.0 }), ServiceDelegate: view('ServiceDelegate'),
 };
 G.Time = {
-  now: () => new Moment(clock.epoch + Math.floor(clock.ms / 1000)), Moment, Duration, FORMAT_SHORT: 0,
+  now: () => new Moment(clock.epoch + Math.floor(clock.ms / 1000)), today: () => new Moment(Math.floor((clock.epoch + 8 * 3600) / 86400) * 86400 - 8 * 3600), Moment, Duration, FORMAT_SHORT: 0,
   Gregorian: { info(m) { const d = new Date((m.value() + 8 * 3600) * 1000); return { hour: d.getUTCHours(), min: d.getUTCMinutes(), sec: d.getUTCSeconds(), day: d.getUTCDate(), month: d.getUTCMonth() + 1, day_of_week: d.getUTCDay() + 1 }; } },
 };
 G.Application = {
@@ -286,7 +286,7 @@ G.Weather = { getCurrentConditions: () => ({ condition: 1, temperature: 16 }) };
   'LIGHT_SHOWERS', 'SHOWERS', 'HEAVY_SHOWERS', 'CHANCE_OF_SHOWERS', 'CHANCE_OF_THUNDERSTORMS', 'MIST', 'DUST', 'DRIZZLE', 'TORNADO', 'SMOKE', 'ICE', 'SAND', 'SQUALL', 'SANDSTORM',
   'VOLCANIC_ASH', 'HAZE', 'FAIR'].forEach((n, i) => { G.Weather['CONDITION_' + n] = i; });
 G.Weather.CONDITION_THIN_CLOUDS = 52; G.Weather.CONDITION_FLURRIES = 48;
-G.Complications = { COMPLICATION_TYPE_HEART_RATE: 1, COMPLICATION_TYPE_CURRENT_WEATHER: 2, COMPLICATION_TYPE_BATTERY: 3, COMPLICATION_TYPE_BODY_BATTERY: 23, getComplication: id => ({ value: id.type === 23 ? state.bodyBattery ?? null : null }), Id: class { constructor(t) { this.type = t; } }, exitTo(id) { state.page = id.type; } };
+G.Complications = { COMPLICATION_TYPE_STEPS: 4, COMPLICATION_TYPE_HEART_RATE: 1, COMPLICATION_TYPE_CURRENT_WEATHER: 2, COMPLICATION_TYPE_BATTERY: 3, COMPLICATION_TYPE_BODY_BATTERY: 23, getComplication: id => ({ value: id.type === 23 ? state.bodyBattery ?? null : null }), Id: class { constructor(t) { this.type = t; } }, exitTo(id) { state.page = id.type; } };
 // A watch ends the face when a timer starts while it saves power. The simulator does not.
 G.Timer = { Timer: class {
   start(f, ms, repeat) {

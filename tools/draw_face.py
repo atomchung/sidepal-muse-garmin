@@ -78,7 +78,9 @@ def runtime(*arguments: str, **options) -> subprocess.CompletedProcess:
 
 
 def rgb(value: int) -> tuple:
-    return (value >> 16 & 255, value >> 8 & 255, value & 255)
+    """A screen without burn-in shows the nearest of its 64 colours."""
+    parts = (value >> 16 & 255, value >> 8 & 255, value & 255)
+    return tuple(round(p / 85) * 85 for p in parts) if os.environ.get("FACE_MIP") == "1" else parts
 
 
 def paint(operations: list, files: dict) -> Image.Image:

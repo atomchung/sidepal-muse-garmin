@@ -43,7 +43,7 @@ STATUS_HINTS = {401: HINTS['unauthorized'], 404: 'Run turn; that item or route d
                 409: 'The relay state changed. Run turn before writing again.', 410: 'That item is gone. Run turn.',
                 422: 'The relay rejected the content. Compare it with the options from turn.',
                 429: HINTS['question_frequency_limit'], 503: HINTS['storage_unavailable']}
-from wrist_core import VIBES, vibes, message_due, PROTOCOL, COMMON_LIMITS, WRITE, SPOKEN, CHECK_GAP, MESSAGE_GAP, MOOD_AHEAD, MOOD_FRESH, MOOD_MARGIN, LATER_FIRST, LATER_LAST, LATER_LIMIT, LATER_PLAN, LATER_STEP, LEVEL, face_of, pair_keys, abilities, unsupported, check_hold, check_later, available_gestures, next_step, next_reason, required_action, satisfies, MOOD_MINIMUM, resolve_gesture, stage_seconds, display_profile, dialogue, greeting_offer, quiet_window, in_quiet
+from wrist_core import PLAYED, VIBES, vibes, message_due, PROTOCOL, COMMON_LIMITS, WRITE, SPOKEN, CHECK_GAP, MESSAGE_GAP, MOOD_AHEAD, MOOD_FRESH, MOOD_MARGIN, LATER_FIRST, LATER_LAST, LATER_LIMIT, LATER_PLAN, LATER_STEP, LEVEL, face_of, pair_keys, abilities, unsupported, check_hold, check_later, available_gestures, next_step, next_reason, required_action, satisfies, MOOD_MINIMUM, resolve_gesture, stage_seconds, display_profile, dialogue, greeting_offer, quiet_window, in_quiet
 
 
 def require(ok, message):
@@ -431,7 +431,7 @@ def summary(op, fields):
 def given_otherwise(op, fields):
     """Whether the journal knows this requestId for something else than these fields."""
     return any(row.get('requestId')==fields['requestId'] and 'error' not in row
-               and {k:v for k,v in row.items() if k not in ('at','target','id')}!=summary(op,fields) for row in recent(0))
+               and {k:v for k,v in row.items() if k not in ('at','target','id','played')}!=summary(op,fields) for row in recent(0))
 
 
 def last_vibes(count):
@@ -448,6 +448,36 @@ def last_faces(count):
     """The expressions of the last lines. They are not offered either, or most lines come with the same one."""
     lines = [row['expression'] for row in recent(0) if row.get('op') in TALK and 'expression' in row and 'error' not in row]
     return lines[-count:] if count else []
+
+
+def another_day(before,now):
+    """Whether the watch, which starts over every day, has done so between two reports of what the user did."""
+    if any(now[k]<before.get(k,0) for k in PLAYED) or set(before.get('saw',()))-set(now['saw']):
+        return True
+    then,name=before.get('at',now['at']),load_settings().get('timezone')
+    if not name:  # Without the user's midnight, only a whole day is sure.
+        return now['at']-then>=86400
+    from datetime import datetime
+    return datetime.fromtimestamp(then,zone(name)).date()!=datetime.fromtimestamp(now['at'],zone(name)).date()
+
+
+def played(seen):
+    """What the user did with the character today and how much of it came after Muse last wrote, or None."""
+    now=seen.get('played')
+    if not now:
+        return None
+    before=next((row['played'] for row in reversed(recent(0)) if 'played' in row),{})
+    if before and another_day(before,now):
+        before={}
+    fresh={k:n for k in PLAYED if (n:=now[k]-before.get(k,0))}
+    sights=face_data().get('sights',{})
+    seen_new=[name for name in now['saw'] if name in sights and name not in before.get('saw',())]
+    out={k:now[k] for k in PLAYED}
+    if fresh or seen_new:
+        out['new']=dict(fresh,**({'saw':seen_new} if seen_new else {}))
+    if now['saw']:
+        out['saw']={name:sights[name] for name in now['saw'] if name in sights}
+    return dict(out,minutesAgo=max(0,(seen['state'].get('now') or now['at'])-now['at'])//60)
 
 
 def moment(state):
@@ -471,6 +501,7 @@ def observe(margin=MOOD_AHEAD):
     step=next_step(state,results,hush,required)
     return dict(level=info.get('level') or 0,target=current['target'],display=current['display'],canReact=info.get('canReact') is True,
                 canBranch=info.get('canBranch') is True,state=state,results=results,performance=info.get('performance'),look=info.get('look'),
+                played=info.get('played'),called=info.get('watchCalled'),
                 greeting=greeting_offer(state,results) if step in ('ready','perform','speak') else None,next=step,
                 why=next_reason(state,results,hush,required),required=required,quiet=quiet)
 
@@ -588,6 +619,12 @@ LOOK_RULE=('Leave look out by default; the watch then {}. Add "look" to the JSON
            'with the mood or stage that has it. Never choose it from guessed health, sleep or activity.')
 
 
+PLAY_RULE=('watch.played is what the user did with the character today: pokes are holds on it, feeds is food dropped in, calls are holds on the water '
+           'that bring it over, saw is what drifted past while they watched, new is what came after you last wrote. It means they were there and '
+           'playing, and it is neither an answer nor a sign of how they are. You may pick up on what is new, once, as a remark about yourself. '
+           'Never count it up to them like a report, and never miss it out loud when there is none.')
+
+
 SCENE_RULE='watch.lastSeen is where the user last saw the character. A line may pick up from there. It says nothing about the user.'
 
 
@@ -628,7 +665,7 @@ SEND='Pick JSON from options, replace every <placeholder> and give it to the com
 
 
 def before_writing(seen):
-    return BEFORE_WRITING+([SCENE_RULE] if last_seen(seen) else [])
+    return BEFORE_WRITING+([SCENE_RULE] if last_seen(seen) else [])+([PLAY_RULE] if seen.get('played') else [])
 
 
 def steps(seen):
@@ -702,6 +739,9 @@ def turn():
         scene=last_seen(seen)
         if scene:
             face['lastSeen']=scene
+    done=played(seen)
+    if done:
+        face['played']=done
     # The whole record goes out when Muse is about to write.
     told=dict(history=history()) if seen['next'] in ('speak','ready','perform') else {}
     return dict(told,target=seen['target'],next=seen['next'],why=seen['why'],required=seen['required'],quiet=seen['quiet'],
@@ -767,6 +807,8 @@ def hook_events(worn=True):
         return []
     seen=observe(MOOD_MARGIN)
     keys=answered(seen['results'])
+    if seen['called'] is False and int(time.time())-paired_at()>=NO_CALL:
+        keys.append('watch_silent')
     if worn and since_look()>=CHECK_GAP:
         keys.append('check_due')
     press=greeting_offer(seen['state'],[])  # A question that ran out does not hide it. That wakes nobody.
@@ -775,6 +817,13 @@ def hook_events(worn=True):
     if seen['required'] and (worn or seen['required']=='reply'):
         keys.append(seen['required']+'_due')
     return keys
+
+
+NO_CALL=360  # A watch with its phone nearby calls within this long: Garmin lets it try every five minutes.
+
+
+def paired_at():
+    return next((row['at'] for row in reversed(recent(0)) if row.get('op')=='pair'),int(time.time()))
 
 
 def fresh_events(path, events, missing=(), attended=False):
@@ -910,7 +959,7 @@ def run(op, fields=None, item=None):
                     continue  # An earlier try of this command brought its mood. What a vibe stands for can change in between, with what the watch reports.
                 note(dict(summary(name,part),error=info['error']))
                 raise Refused(info) from None
-            note(dict(summary(name,part),id=sent.get('id',sent.get('interactionId'))))
+            note(dict(summary(name,part),id=sent.get('id',sent.get('interactionId')),**({'played':{k:seen['played'][k] for k in (*PLAYED,'saw','at')}} if seen['played'] else {})))
         looked()
         return dict(target=profile()['target'],status='accepted',requestId=body['requestId'],
                     id=sent.get('id',sent.get('interactionId')),expiresAt=sent.get('expiresAt'),

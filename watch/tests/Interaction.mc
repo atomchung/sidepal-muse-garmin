@@ -48,13 +48,13 @@ class Wearer {
     }
     function asks(id){send(id,{"choices"=>["Yes","No"]});}
     function answers(){
-        var n=0;var q=readKey("events");
+        var n=0;var q=waiting();
         for(var i=0;q!=null && i<q.size();i++){if(q[i][1].equals("choice")){n++;}}
         return n;
     }
     // Displays that ended because the wearer had read the line.
     function reads(){
-        var n=0;var q=readKey("events");
+        var n=0;var q=waiting();
         for(var i=0;q!=null && i<q.size();i++){if(q[i].size()==5){n++;}}
         return n;
     }
@@ -94,7 +94,7 @@ function says(w,id){return w.v.words!=null && w.v.words.equals(w.v.line(id));}
     }
     Test.assert(w.v.cue==null && w.v.hasMore() && w.reads()==0);
     // Only the first display goes to the relay.
-    Test.assert(readKey("events").size()==2);
+    Test.assert(waiting().size()==2);
     // Opened by hand it leaves as well, and so does every page of a longer one.
     Test.assert(w.hold(:character) && w.v.plainLine());
     w.wait(11000);
@@ -172,7 +172,7 @@ function says(w,id){return w.v.words!=null && w.v.words.equals(w.v.line(id));}
         Test.assert(w.v.answered==side && w.answers()==1);
         w.wait(6000);w.rest();
         Test.assert(w.v.cue==null && !w.v.hasMore() && readKey("inbox")==null);
-        var events=readKey("events");
+        var events=waiting();
         for(var i=0;i<events.size();i++){if(events[i][1].equals("choice")){Test.assert(events[i][2]["choiceIndex"]==side);}}
     }
     return true;
@@ -281,6 +281,71 @@ function says(w,id){return w.v.words!=null && w.v.words.equals(w.v.line(id));}
     Test.assert(w.v.plainLine() && w.v.displayText().equals("Hello"));
     return true;
 }
+// The screen goes dark over an open note. The next raise goes on with the same page.
+(:test) function sharedNoteComesBack(logger){
+    var more="Three things. First, tell him you got it and that it comes at ten tomorrow. Second, send the file from yesterday and leave the title alone. Third, keep Friday free, he is out all day.";
+    for(var kind=0;kind<2;kind++){
+        var w=new Wearer(true);
+        w.send("m",kind==0?{"more"=>more}:{"more"=>more,"choices"=>["Yes","No"]});
+        Test.assert(w.hold(:message) && w.v.opened);
+        var last=w.v.leaves()-1;
+        for(var i=0;i<last;i++){w.hold(:message);}
+        w.lower();
+        Test.assert(w.v.cue==null && w.reads()==0 && w.answers()==0);
+        w.raise();
+        Test.assert(w.v.cue!=null && w.v.opened && w.v.leaf==last);
+        // Put away by the wearer, it stays away.
+        w.hold(:message);w.rest();w.lower();w.raise();
+        Test.assert(!w.v.opened && w.reads()==(kind==0?1:0));
+    }
+    // A question that the screen cut off at once has not used up its turn.
+    var x=new Wearer(true);x.asks("q");
+    for(var n=0;n<4;n++){x.wait(1000);x.lower();x.raise();Test.assert(x.v.cue!=null && x.v.answered<0);}
+    // Something new takes the place of the note.
+    x=new Wearer(true);x.send("m",{"more"=>more});x.hold(:message);x.lower();x.send("n",{});x.raise();
+    return x.v.cue["id"].equals("n") && !x.v.opened;
+}
+// Holding the character counts, whatever it does then. Without a pairing, or with sync off, nothing is kept.
+(:test) function sharedPlayCounts(logger){
+    var w=new Wearer(true);
+    w.hold(:character);w.rest();w.hold(:character);
+    var day=readKey("played");
+    Test.assert(day[0]==2 && day[1]==0 && day[2]==0 && day[3].size()==0);
+    w=new Wearer(false);w.hold(:character);
+    return readKey("played")==null;
+}
+// A phone out of reach is told where the wearer looks, and seldom by itself.
+(:test) function sharedOutOfTouch(logger){
+    var w=new Wearer(true),now=Time.now().value();
+    saveKey("syncedAt",now-3000);w.lower();w.raise();
+    Test.assert(!says(w,Rez.Strings.CheckPhone) && w.v.outOfTouch(2700));
+    saveKey("syncedAt",now-8000);w.lower();w.raise();
+    Test.assert(says(w,Rez.Strings.CheckPhone));
+    w.lower();w.raise();w.v.noteUntil=0;w.lower();w.raise();
+    Test.assert(!says(w,Rez.Strings.CheckPhone));
+    // A pairing that got no answer says so on its card until a round gets through.
+    w=new Wearer(false);w.hold(:words);
+    Test.assert(w.v.linking && w.v.trouble()==null);
+    w.v.receive("offline");w.see();
+    Test.assert(w.v.trouble().equals(w.v.line(Rez.Strings.CheckPhone)));
+    w.lower();w.raise();
+    Test.assert(w.v.trouble()!=null);
+    w.v.receive("pair");w.see();
+    return w.v.trouble()==null;
+}
+// The dark screen may show that something waits.
+(:test) function sharedUnread(logger){
+    var w=new Wearer(true);
+    Test.assert(!w.v.unread());
+    w.asks("q");w.lower();
+    Test.assert(w.v.unread());
+    w.raise();w.hold(:left);w.lower();
+    Test.assert(!w.v.unread());
+    w=new Wearer(true);w.send("l",{});w.lower();
+    Test.assert(w.v.unread());
+    w.raise();w.hold(:message);w.rest();w.lower();
+    return !w.v.unread();
+}
 (:test) function sharedPairing(logger){
     var w=new Wearer(false);
     Test.assert(w.v.needsPairing() && says(w,Rez.Strings.Hey));
@@ -339,7 +404,7 @@ function says(w,id){return w.v.words!=null && w.v.words.equals(w.v.line(id));}
     // With sync off everything stays on the watch, and it says so.
     w=new Wearer(true);
     Application.Properties.setValue("winkSync",false);w.v.applySettings();w.see();
-    Test.assert(w.hold(:character) && readKey("greetAt")==null && readKey("events").size()==0);
+    Test.assert(w.hold(:character) && readKey("greetAt")==null && waiting().size()==0);
     w.rest();
     Test.assert(w.hold(:header) && says(w,Rez.Strings.SyncPaused));
     Application.Properties.setValue("winkSync",true);w.v.applySettings();

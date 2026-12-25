@@ -31,6 +31,12 @@ LOOKS = dict(
 )
 # What the watch wears from each hour of the day while Muse has not chosen a look.
 LOOK_HOURS = ((6, 'day'), (17, 'eve'), (19, 'night'))
+# What drifts past by itself while the screen is lit. The watch names what it showed today.
+SIGHTS = dict(whale='A whale glided past far behind; the character hid on the sea floor.',
+              school='A school of small fish came through; the character swam along.',
+              crab='A crab walked in, showed its claws and left; the character kept its distance.',
+              jelly='A jellyfish rose and sank; the character watched it.',
+              bottle='A message in a bottle drifted past; the character pushed it with its nose.')
 # A watch reports its level with every sync. Raise it, here and in Sync.mc, when a face learns a name.
 LEVEL = 2
 SINCE = dict(dash=1, nuzzle=1, feed=1, day=1, night=1, pool=1, vinyl=1, more=1, hold=1,
@@ -60,7 +66,7 @@ WINK = dict(
     target='Wink', ref='wink-main', label='金魚', moods=True, device='fr57047mm',
     text=24, choice=5, textWidthPx=300, choiceWidthPx=88,  # Tool policy, not pixel guarantees.
     replies=True, more=RELAY_LIMITS['more'], hold=HOLD_LIMIT,
-    expressions=EXPRESSIONS, actions=ACTIONS, looks=LOOKS, lookHours=LOOK_HOURS, since=SINCE,
+    expressions=EXPRESSIONS, actions=ACTIONS, looks=LOOKS, lookHours=LOOK_HOURS, sights=SIGHTS, since=SINCE,
     gestures=dict(
         greet=dict(action='approach', expression='smile'),
         tease=dict(action='seek', expression='suppress_laugh'),
@@ -82,8 +88,9 @@ def check_face(face):
                 and re.fullmatch('[a-z][a-z0-9-]{0,40}-main', face['ref'])
                 and all(type(face[k]) is int and COMMON_LIMITS[k] <= face[k] <= RELAY_LIMITS[k] for k in ('text', 'choice'))
                 and face.get('more', 0) in (0, RELAY_LIMITS['more']) and 0 <= face.get('hold', 0) <= HOLD_LIMIT
-                and actions and names(actions) and names(expressions) and names(face.get('looks', ()))
-                and all(isinstance(t, str) and t for d in (actions, face.get('looks', {})) for t in d.values())
+                and actions and names(actions) and names(expressions)
+                and all(names(face.get(k, ())) for k in ('looks', 'sights'))
+                and all(isinstance(t, str) and t for d in (actions, *(face.get(k, {}) for k in ('looks', 'sights'))) for t in d.values())
                 and (not expressions or 'deadpan' in expressions and set(expressions) <= set(EXPRESSIONS))
                 and set(face['gestures']) == set(REACTIONS)
                 and len({(g['action'], g.get('expression')) for g in face['gestures'].values()}) == len(REACTIONS)
@@ -127,9 +134,10 @@ def abilities(level, face=WINK):
 
     def limit(name):
         return face.get(name, 0) if known((name,)) else 0
-    actions, looks = face.get('actions', {}), face.get('looks', {})
-    return dict(expressions=known(face.get('expressions', ())), actions={k: actions[k] for k in known(actions)},
-                looks={k: looks[k] for k in known(looks)}, more=limit('more'), hold=limit('hold'))
+    def told(name):
+        return {k: face.get(name, {})[k] for k in known(face.get(name, {}))}
+    return dict(expressions=known(face.get('expressions', ())), actions=told('actions'), looks=told('looks'),
+                more=limit('more'), hold=limit('hold'))
 
 
 def vibes(can, face=WINK):
@@ -418,3 +426,21 @@ def greeting_offer(state, results):
             or revision < 1 or not now - GREETING_KEPT < when <= now + 60 or now >= expiry):
         return None
     return dict(requestId='greet-'+str(revision), occurredAt=when, minutesAgo=max(0, now - when)//60, expiresAt=expiry)
+
+
+PLAYED = ('pokes', 'feeds', 'calls')  # Holds on the character, food dropped in, holds on the water. Today, by the watch's own day.
+
+
+def read_visit(query, face, now):
+    """What a watch says when it calls: where its wearer last saw the character, and what they did with it
+    today. query: its parameters as plain text. Each is None when it says nothing or
+    names what the face does not have, which is no reason to hold back a message. Counts and names only: nothing here
+    comes from a sensor, and no face may add such a thing."""
+    def when(key):
+        return min(int(query[key]), now) if re.fullmatch('[0-9]{1,10}', query.get(key, '')) else None
+    at = when('lookAt')
+    told = dict(look=dict(name=query['look'], at=at) if query.get('look') in face.get('looks', {}) and at is not None else None)
+    counts, at = re.fullmatch(r'([0-9]{1,4})\.([0-9]{1,4})\.([0-9]{1,4})', query.get('played', '')), when('playedAt')
+    saw = [name for name in face.get('sights', {}) if name in query.get('saw', '').split('.')]
+    told['played'] = dict(zip(PLAYED, map(int, counts.groups())), saw=saw, at=at) if counts and at is not None else None
+    return told

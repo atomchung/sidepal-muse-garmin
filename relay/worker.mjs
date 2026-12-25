@@ -8,6 +8,8 @@ const REACTIONS=['greet','tease','celebrate','relax','leave'], HISTORY=500
 const CHECK_GAP=900, AWAY=2700, GREETING_KEPT=86400, ANSWER_KEPT=86400, LATER_LIMIT=4, LATER_FIRST=2700, LATER_STEP=1800, LATER_LAST=21600, LATER_KEPT=3600
 // The request of a line that its message carried for later. No client can send one: a name has no slash.
 const PREPARED='later/'
+// Per 10 minutes: wrong digits, and digits that wait for their watch. As in backend/enrollment.py of pacepal-wink.
+const MISSES=30, MISSES_ALL=200, WAITING=60, WAITING_ALL=100
 /** What the rules below need to know of a face. */
 const KNOWN=new Map(Object.entries(faces).map(([id,{ref,face}])=>{
  const actions=Object.keys(face.actions), expressions=face.expressions??[], looks=Object.keys(face.looks??{})
@@ -60,6 +62,13 @@ function later(self,body){
   try{dialogue(self,x)}catch{bad()}
   earliest=x.after+LATER_STEP
  }
+}
+/** What the wearer did with the character today, as the watch tells it. */
+function visit({face},query,at){
+ const when=k=>/^\d{1,10}$/.test(query.get(k)??'')?Math.min(Number(query.get(k)),at):null
+ const counts=/^(\d{1,4})\.(\d{1,4})\.(\d{1,4})$/.exec(query.get('played')??''), on=when('playedAt')
+ const saw=(query.get('saw')??'').split('.')
+ return {played:counts&&on!==null?{pokes:Number(counts[1]),feeds:Number(counts[2]),calls:Number(counts[3]),saw:Object.keys(face.sights??{}).filter(x=>saw.includes(x)),at:on}:null}
 }
 /** A mood, or up to six stages in a row. Returns the plan the watch keeps and its length. */
 function mood({poseKeys,DEFAULTS},body){
@@ -135,19 +144,26 @@ async function route(req,env){
   if(typeof secret!=='string'||secret.length<32)fail(503,'pairing_not_configured')
   if(typeof body.code!=='string'||!/^\d{6}$/.test(body.code))fail(422,'expected_six_digits')
   const at=now(), code=await hash(secret+':code:'+id+':'+body.code)
-  const limit=async(what,n)=>{
-   const bucket=what+':'+await hash(secret+':caller:'+(req.headers.get('cf-connecting-ip')??''))
-   const r=await one('insert into limits values(?,1,?) on conflict(bucket) do update set n=case when until<=? then 1 else n+1 end,until=case when until<=? then excluded.until else until end returning n',bucket,at+600,at,at)
-   if(r.n>n)fail(429,'slow_down')
-  }
+  const caller=await hash(secret+':caller:'+(req.headers.get('cf-connecting-ip')??''))
+  const counted=async(bucket,until=at+600)=>(await one('insert into limits values(?,1,?) on conflict(bucket) do update set n=n+1 returning n',bucket,until)).n
+  /** How much of a kind there is, from this caller and in total. */
+  const sums=what=>one('select coalesce(sum(case when substr(bucket,1,?)=? then n end),0) mine,coalesce(sum(n),0) total from limits where substr(bucket,1,?)=?',
+   what.length+caller.length,what+caller,what.length,what)
   await sql('delete from limits where until<=?',at).run()
   await sql('delete from pairs where (agent is null or device is null) and until<=?',at).run()
   await sql('update pairs set code=null where until<=? and code is not null',at).run()
   if(path==='link'){
-   await limit('link',10)
+   const wrong=await sums('miss:'), waiting=await sums('wait:')
+   if(wrong.mine>=MISSES||wrong.total>=MISSES_ALL)fail(429,'slow_down')
+   if((waiting.mine>=WAITING||waiting.total>=WAITING_ALL)&&!await one('select 1 from pairs where code=?',code))fail(429,'slow_down')
    const token=random()
-   const r=await one('insert into pairs(id,face,code,until,agent) values(?,?,?,?,?) on conflict(code) do update set agent=excluded.agent where agent is null returning id',newId(),id,code,at+600,await hash(token))
-   if(!r)fail(409,'code_taken')
+   const r=await one('insert into pairs(id,face,code,until,agent) values(?,?,?,?,?) on conflict(code) do update set agent=excluded.agent where agent is null returning id,device',newId(),id,code,at+600,await hash(token))
+   if(!r){
+    await counted('miss:'+caller+':'+Math.floor(at/60),at-at%60+660) // The tries of one minute run out together, ten minutes after its end.
+    fail(409,'code_taken')
+   }
+   // The digits wait for their watch. They are no wrong ones, and once it comes they no longer count.
+   if(r.device===null)await counted('wait:'+caller+':'+r.id)
    return json({agentToken:token})
   }
   if(typeof body.deviceSecret!=='string'||!/^v[0-9a-f]{32}$/.test(body.deviceSecret))fail(422,'invalid_device')
@@ -155,9 +171,10 @@ async function route(req,env){
   const mine=()=>one('select * from pairs where device=?',device)
   let r=await mine()
   if(!r){
-   await limit('watch',40)
+   if(await counted('watch:'+caller)>40)fail(429,'slow_down')
    await sql('insert into pairs(id,face,device,code,until,watch) values(?,?,?,?,?,?) on conflict(code) do update set device=excluded.device,watch=excluded.watch where device is null',newId(),id,device,code,at+600,await hash(key)).run()
    r=await mine()
+   if(r?.agent)await sql("delete from limits where substr(bucket,1,5)='wait:' and substr(bucket,-32)=?",r.id).run()
   }
   if(!r||(r.agent===null&&r.code!==code))fail(409,'code_taken')
   return json(r.agent===null?{code:body.code,expiresAt:r.until}:{credential:key})
@@ -170,7 +187,7 @@ async function route(req,env){
  // The user takes everything back: the pairing and all that was said. Either side may ask, and both have to pair again.
  if(path==='pair'&&verb==='DELETE'){
   await env.DB.batch([sql('delete from displays where cue in (select id from cues where pair=?)',pair),
-   ...['cues','acts','moods','greetings','looks','watches'].map(t=>sql('delete from '+t+' where pair=?',pair)),
+   ...['cues','acts','moods','greetings','looks','visits','watches'].map(t=>sql('delete from '+t+' where pair=?',pair)),
    sql('delete from pairs where id=?',pair)])
   return json({deleted:true})
  }
@@ -217,7 +234,7 @@ async function route(req,env){
   if(verb==='GET'){
    const w=await last()
    return json({watchCalled:w.seen!==null,level:w.level,canReact:!!w.reactions,canBranch:!!w.branches,canSequence:!!(w.express&&w.sequence),canPerform:!!w.express,performance:await performance(),intent:await greeting(),
-    look:await one('select name,at from looks where pair=?',pair)??null})
+    look:await one('select name,at from looks where pair=?',pair)??null,...JSON.parse((await one('select told from visits where pair=?',pair))?.told??'{"played":null}')})
   }
   if(verb!=='POST')fail(405,'method_not_allowed')
   if(!name(body.requestId)||body.conversationRef!==ref)fail(422,'invalid_reference')
@@ -265,6 +282,8 @@ async function route(req,env){
    if(looks.includes(look)&&/^\d{1,10}$/.test(when))await sql('insert into looks values(?,?,?) on conflict(pair) do update set name=excluded.name,at=excluded.at where name<>excluded.name or at<>excluded.at',pair,look,Math.min(Number(when),at)).run()
    else await sql('delete from looks where pair=?',pair).run()
   }
+  const told=stable(visit(self,query,at))
+  await sql('insert into visits values(?,?) on conflict(pair) do update set told=excluded.told where told<>excluded.told',pair,told).run()
   // A line is shown once. A question may be opened again until it is answered or runs out.
   const r=await one("select * from cues where pair=? and "+OPEN+"? and (views=0 or json_type(body,'$.choices')='array') order by rowid desc limit 1",pair,at)
   const interaction=r?view(ref,r,false):null

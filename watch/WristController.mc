@@ -40,7 +40,7 @@ class WristController extends WristFace {
     function newPerformance(){return new WristPlan();}
     // A held character does something at once. free: nothing waits, so there is room to move.
     function react(free){}
-    // A hold beside it, in the :scene. It comes there.
+    // A hold beside it, in the :scene. It comes there. True when the hold fed it instead.
     function comeTo(x,y){}
     // Something of its own in the lower numbers.
     function footerPress(){return false;}
@@ -173,13 +173,27 @@ class WristController extends WristFace {
         var code=newCode();
         saveKey("device",uid());saveKey("ownCode",code);newKeys();
         saveKey("digits",{"code"=>code,"expiresAt"=>now+600});
-        saveKey("attempt",now+650);linking=true;
+        saveKey("attempt",now+650);linking=true;cut=false;
         // Rounds are five minutes apart. Hold the first one for a minute, the time it takes to
         // pass the code on, so that it can already bring the pairing back.
         var first=now+60;
         var round=Background.getLastTemporalEventTime();
         if(round!=null && first<round.value()+300){first=round.value()+300;}
         try{Background.registerForTemporalEvent(new Time.Moment(first));}catch(e){schedule();}
+    }
+    // The last round of this pairing found no way through the phone. The card says so until one gets through.
+    var cut=false;
+    function trouble(){return linking && cut?line(Rez.Strings.CheckPhone):null;}
+    // Paired, but no round got through for this long. The phone is away, or Garmin Connect is closed.
+    function outOfTouch(seconds){
+        var last=readKey("syncedAt");
+        return last!=null && syncEnabled() && readKey("watch")!=null && Time.now().value()-last>=seconds;
+    }
+    // The wearer hears about it when they hold the character, and by itself once in six hours of silence.
+    function sayOutOfTouch(){
+        var told=readKey("told"),now=Time.now().value();
+        if(cue!=null || !outOfTouch(7200) || (told!=null && now-told<21600)){return;}
+        saveKey("told",now);msg(line(Rez.Strings.CheckPhone));
     }
     // The background round drops a code the relay no longer accepts.
     function loadCode(){
@@ -282,14 +296,16 @@ class WristController extends WristFace {
     }
     function characterPress(){
         var free=cue==null && !pending;
-        recordGreeting(free);
+        recordGreeting(free);countPlay(0,null);
+        if(free && outOfTouch(2700)){msg(line(Rez.Strings.CheckPhone));}
         react(free);
         return changed();
     }
     // Calling the character is a greeting as well.
     function scenePress(x,y){
         recordGreeting(cue==null && !pending);
-        comeTo(x,y);
+        if(outOfTouch(2700)){msg(line(Rez.Strings.CheckPhone));}
+        countPlay(comeTo(x,y)==true?1:2,null);
         return changed();
     }
     // The numbers are hidden while there is something to read, to answer or to pair.
@@ -324,9 +340,10 @@ class WristController extends WristFace {
     function paged(){return cue["more"] instanceof Lang.String && answered<0;}
     function fold(dc,s,f,width){
         if(page!=null){return;}
-        leaf=0;page=wrap(dc,s,f,width,false);
+        page=wrap(dc,s,f,width,false);
         // Narrower lines carry a stray last word along.
         if(page.size()>1 && page[page.size()-1].length()<3){page=wrap(dc,s,f,width-32,true);}
+        if(leaf>=leaves()){leaf=0;}
     }
     // Pages share the lines evenly, so none is left with a single one.
     function leaves(){return page==null?1:(page.size()+pageRows()-1)/pageRows();}
@@ -338,7 +355,14 @@ class WristController extends WristFace {
     }
     function openMore(){
         if(!WristFace.openMore()){return false;}
-        learn(1);return true;
+        if(tried==null || !tried[0].equals(cue["id"])){tried=[cue["id"],0];}
+        byHand=true;learn(1);return true;
+    }
+    // The screen went dark over an open note: the message and the page, for the next raise.
+    var spot=null;
+    function reopen(){
+        if(spot!=null && cue!=null && spot[0].equals(cue["id"]) && cue["more"]!=null){opened=true;leaf=spot[1];readOn();}
+        spot=null;
     }
 
     // ---- A line that waits ----
@@ -358,7 +382,7 @@ class WristController extends WristFace {
             else if(!manual && lit){
                 var saved=readKey("lastText");
                 if(saved!=null && tried!=null && saved["id"].equals(tried[0]) && saved["expiresAt"]>now && readKey("inbox")==null){
-                    pending=false;recall=false;dimmed=false;byHand=true;replay(saved);return;
+                    pending=false;recall=false;dimmed=false;byHand=true;replay(saved);reopen();return;
                 }
             }
         }
@@ -371,6 +395,7 @@ class WristController extends WristFace {
         }else{
             // A question opened by hand and cut off is back by itself.
             byHand=dimmed && tried!=null && tried[0].equals(cue["id"]);
+            if(byHand){reopen();}
         }
         dimmed=false;
     }
@@ -437,7 +462,7 @@ class WristController extends WristFace {
         if(pairingPending()){linking=true;}
         takeNext();
         if(syncOverdue()){schedule();}
-        welcome();
+        welcome();sayOutOfTouch();
         if(needsPairing()){var seen=readKey("wakes");saveKey("wakes",seen==null?1:seen+1);}
     }
     // The watch decides when the screen dims, and a hold does not put that off. A line opened just before
@@ -445,6 +470,10 @@ class WristController extends WristFace {
     function endSession(){
         if(cue!=null && lit && byHand){
             dimmed=true;
+            if(opened && answered<0){
+                spot=[cue["id"],leaf];backUntil=Time.now().value()+45;
+                if(cue["choices"]!=null){reopenId=cue["id"];reopenUntil=backUntil;}
+            }
             if(System.getTimer()-started>=3000){settle();}
         }
         if(lit && !byHand){giveBack();}
@@ -484,7 +513,7 @@ class WristController extends WristFace {
         if(data==null){return;}
         performance=null;
         if(data.equals("linked") && linking){linking=false;msg(line(Rez.Strings.Linked));}
-        if(data.equals("offline") && linking){msg(line(Rez.Strings.CheckPhone));}
+        cut=data.equals("offline");
         welcome();
     }
     // From onSettingsChanged.
