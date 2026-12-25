@@ -4,7 +4,8 @@ import Toybox.Time;
 function setupDelivery(){
     saveKey("watch","local");saveKey("events",[]);dropKey("replyTiming");
     dropKey("inbox");dropKey("next");dropKey("open");dropKey("closedId");dropKey("lastText");
-    dropKey("greetAt");dropKey("replyReceipt");dropKey("look");
+    dropKey("greetAt");dropKey("replyReceipt");dropKey("look");dropKey("refused");
+    dropKey("seal"); // A pairing left in the simulator would refuse plain words.
 }
 (:test) function answerDuringFetch(logger){
     setupDelivery();
@@ -100,4 +101,87 @@ function arrive(id,choices){
     setupDelivery();arrive("line",false);
     var w=new WristFace();w.showInbox(false);w.shown=true;w.markShown();w.closeRemote();
     return readKey("events")[1].size()==4;
+}
+// One more event of a kind that needs no answer.
+function displayed(id){queueEvent(id,"view",{"viewId"=>"v"+id,"state"=>"shown"});}
+// Only the relay's own words end a pairing at once. A number alone may come from something in between.
+(:test) function onlyTheRelayEndsAPairing(logger){
+    var others=[[403,null],[403,{"error"=>"unauthorized"}],[401,{"message"=>"Log in"}],[401,{"error"=>"login_required"}],[401,null]];
+    for(var i=0;i<others.size();i++){
+        setupDelivery();queueChoice("q",1);dropKey("refused");
+        var a=new Sync();a.pump();a.received(others[i][0],others[i][1]);
+        Test.assert(readKey("watch")!=null && readKey("events").size()==1);
+    }
+    // The same number again and again, for an hour, without a good reply.
+    var b=new Sync();b.pump();b.received(401,null);
+    Test.assert(readKey("watch")!=null);
+    saveKey("refused",[Time.now().value()-3600,1]);
+    b=new Sync();b.pump();b.received(401,null);
+    Test.assert(readKey("watch")!=null);
+    b=new Sync();b.pump();b.received(401,null);
+    Test.assert(readKey("watch")==null && readKey("refused")==null);
+    // A good reply starts the hour over.
+    setupDelivery();saveKey("refused",[Time.now().value()-7200,9]);
+    b=new Sync();b.pump();b.received(200,{"interaction"=>null});
+    Test.assert(readKey("refused")==null);
+    b=new Sync();b.pump();b.received(401,null);
+    Test.assert(readKey("watch")!=null);
+    b=new Sync();b.pump();b.received(401,{"error"=>"unauthorized"});
+    return readKey("watch")==null;
+}
+// What the relay will never take does not hold up the rest. What it may take later stays.
+(:test) function refusedEventMakesRoom(logger){
+    var never=[400,404,409,410,413,422];
+    for(var i=0;i<never.size();i++){
+        setupDelivery();displayed("a");
+        var a=new Sync();a.pump();a.received(never[i],i%2==0?null:{"error"=>"invalid_view_event"});
+        Test.assert(a.op.equals("get") && readKey("events").size()==0);
+        setupDelivery();queueChoice("q",0);
+        a=new Sync();a.pump();a.received(never[i],null);
+        Test.assert(a.op.equals("get") && readKey("events").size()==0 && readKey("closedId").equals("q"));
+    }
+    var later=[[403,null],[408,null],[429,{"error"=>"slow_down"}],[500,null],[503,null],[-104,null],[404,{"message"=>"Application not found"}]];
+    for(var j=0;j<later.size();j++){
+        setupDelivery();queueChoice("q",0);
+        var b=new Sync();b.pump();b.received(later[j][0],later[j][1]);
+        Test.assert(b.op.equals("choice") && b.ran==1 && readKey("events").size()==1 && readKey("closedId")==null);
+    }
+    return true;
+}
+// Back in reach after hours: the answer goes first, and the new message still comes in the same round.
+(:test) function newsAfterALongTimeAway(logger){
+    setupDelivery();
+    for(var i=0;i<40;i++){displayed("m"+i);if(i==2){queueChoice("q",1);}}
+    var q=readKey("events");var answers=0;
+    for(var j=0;j<q.size();j++){if(q[j][1].equals("choice")){answers++;}}
+    Test.assert(q.size()==12 && answers==1 && q[11][0].equals("m39"));
+    var a=new Sync();a.pump();
+    Test.assert(a.op.equals("choice"));
+    a.received(200,{"id"=>"q","choiceIndex"=>1,"answeredAt"=>9});
+    while(a.op.equals("view")){a.received(200,{"id"=>a.sent[0]});}
+    Test.assert(a.op.equals("get") && a.ran==5);
+    // The relay has not heard yet that this line was on screen. It does not come back as a new one.
+    a.received(200,{"interaction"=>{"id"=>"m39","expiresAt"=>Time.now().value()+900,"text"=>"Old","durationSec"=>8}});
+    Test.assert(readKey("inbox")==null);
+    // Without an answer there is room for one more after the message.
+    a=new Sync();a.pump();
+    for(var k=0;k<3;k++){Test.assert(a.op.equals("view"));a.received(200,{"id"=>a.sent[0]});}
+    Test.assert(a.op.equals("get"));
+    a.received(200,{"interaction"=>{"id"=>"new","expiresAt"=>Time.now().value()+900,"text"=>"New","durationSec"=>8}});
+    Test.assert(readKey("inbox")["id"].equals("new") && a.op.equals("view") && a.ran==5);
+    a.received(200,{"id"=>a.sent[0]});
+    return a.ran==5;
+}
+// The relay keeps a greeting for a day, and so does a watch that is out of reach.
+(:test) function greetingWaitsADay(logger){
+    var ages=[7200,86000,86400];
+    for(var i=0;i<ages.size();i++){
+        setupDelivery();Toybox.Application.Properties.setValue("winkGreet",true);
+        saveKey("greetAt",Time.now().value()-ages[i]);
+        var a=new Sync();a.pump();a.received(200,{"interaction"=>null,"intentRevision"=>0});
+        Test.assert(a.op.equals("greet")==(ages[i]<86400));
+        Test.assert((readKey("greetAt")!=null)==(ages[i]<86400));
+    }
+    dropKey("greetAt");
+    return true;
 }

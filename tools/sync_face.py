@@ -28,11 +28,11 @@ INSTALLS = ('store', 'side')  # 'side' has no phone settings, so its pairing ste
 FOLDERS, OPTIONAL = ('source', 'resources', 'tests'), ('backend', 'relay')
 FACE = 'backend/wink_muse.py'
 COPIES = {'backend': {f'{n}.py': f'python/{n}.py' for n in
-                      ('wrist_core', 'wrist_tools', 'wrist_faces', 'wrist_pack', 'test_wrist_core')},
+                      ('wrist_core', 'wrist_seal', 'wrist_tools', 'wrist_faces', 'wrist_pack', 'test_wrist_core')},
           'relay': {'worker.mjs': 'relay/worker.mjs', 'schema.sql': 'relay/schema.sql', 'muse.md': 'SKILL.md'},
-          'source': {f'{n}.mc': f'watch/{n}.mc' for n in ('Sync', 'WristInteraction', 'WristController', 'WristText')},
+          'source': {f'{n}.mc': f'watch/{n}.mc' for n in ('Qr', 'Seal', 'Sync', 'WristInteraction', 'WristController', 'WristText')},
           'resources': {'wrist-properties.xml': 'watch/properties.xml'},
-          'tests': {**{f'{n}.mc': f'watch/tests/{n}.mc' for n in ('Delivery', 'Interaction')}, 'wrist-scenes.json': 'watch/tests/scenes.json'},
+          'tests': {**{f'{n}.mc': f'watch/tests/{n}.mc' for n in ('Delivery', 'Interaction', 'Scan', 'Sealed')}, 'wrist-scenes.json': 'watch/tests/scenes.json'},
           'tools': {'sync_core.py': 'tools/sync_face.py', **{n: f'tools/{n}' for n in ('face-runtime.cjs', 'draw_face.py', 'watch_sim.py', 'check_api.py')}}}
 
 
@@ -64,8 +64,7 @@ def transport(raw: bytes, endpoint: str) -> bytes:
 def strings(raw: bytes, config: dict, language: str) -> bytes:
     """The words of the shared flow in one language."""
     words = dict(json.loads(raw)[language])
-    steps = words.pop('Guide')[config['install']]
-    words.update({f'Guide{i + 1}': step for i, step in enumerate(steps)})
+    words['First'] = words['First'][config['install']]
     lines = [f'  <string id="{k}">{escape(v.replace("{name}", config["name"]))}</string>' for k, v in words.items()]
     return '\n'.join(['<!-- From Wrist Core, watch/strings.json. Do not edit. -->', '<strings>', *lines, '</strings>', '']).encode()
 

@@ -25,7 +25,8 @@ class WristController extends WristFace {
 
     // ---- What a face says about itself ----
 
-    // The part of the face at a point: :header (date and time), :character, :footerArea or null.
+    // The part of the face at a point: :header (date and time), :character, :footerArea or null. A character
+    // that can move may also name :scene, the free room around it, while nothing waits.
     function zone(x,y){return null;}
     // 0 or 1 on a button, -2 on the character between them, -1 elsewhere.
     function hitChoice(x,y){return -1;}
@@ -39,6 +40,8 @@ class WristController extends WristFace {
     function newPerformance(){return new WristPlan();}
     // A held character does something at once. free: nothing waits, so there is room to move.
     function react(free){}
+    // A hold beside it, in the :scene. It comes there.
+    function comeTo(x,y){}
     // Something of its own in the lower numbers.
     function footerPress(){return false;}
     // The wearer picked an answer. selectedGesture() is what Muse planned for it.
@@ -47,8 +50,11 @@ class WristController extends WristFace {
     function finishLine(x){takeLine();}
     // Playing something out that a long press must not interrupt.
     function busy(){return false;}
-    // A step of the pairing begins: :invite, :guide, :code or :welcome. A face may pose for it.
+    // A step of the pairing begins: :code or :welcome. A face may pose for it.
     function onMoment(moment){}
+    // The page on the phone that turns a scan into a message for the assistant, as "https://host/path#", or null.
+    // A face that names one draws the QR code first, and its digits after a hold. The link has room for 35 letters.
+    function pairPage(){return null;}
     // Lines of a longer note that fit on one page.
     function pageRows(){return 6;}
     // Where the character is, as one of the looks in FACE, or null on a face that has none. The clock, the calendar, the
@@ -77,24 +83,25 @@ class WristController extends WristFace {
     function aside(){return cue!=null && cue["id"]==null && cue["choices"]==null;}
     // A message from the assistant that offers no choices, fresh or read again.
     function plainLine(){return cue!=null && cue["id"]!=null && cue["text"]!=null && cue["choices"]==null;}
-    // What the small bubble says: a line of the character's own, or how to pair until that is done or put off.
+    // What the small bubble says: a line of the character's own, or how to pair until that is done.
     var words=null;
     function hint(){
         if(busy()){return null;}
         if(aside()){return cue["text"];}
         if(cue==null && noteUntil>System.getTimer()){return note;}
-        return needsPairing() && cue==null && !linking && !guiding?pairingHint():null;
+        return needsPairing() && cue==null && !linking?pairingHint():null;
     }
     function pairingHint(){
         if(awaitingPair()){
-            // The code can be shown again only while it still works.
+            // The code can be shown again only while it still works. See beginPairing for the six minutes after it.
             var last=readKey("digits");
-            return line(last!=null && Time.now().value()<last["expiresAt"]?Rez.Strings.SeeCode:Rez.Strings.Waiting);
+            var left=last==null?-360:last["expiresAt"]-Time.now().value();
+            return line(left>0?Rez.Strings.SeeCode:left>-360?Rez.Strings.Waiting:Rez.Strings.Expired);
         }
         if(codeEnded()){return line(Rez.Strings.Expired);}
-        if(readKey("guide")!=null){return line(Rez.Strings.Ready);}
-        if(readKey("later")!=null){return null;}
+        // Not everyone wants Muse. The invitation leaves after twenty raises, and the time still starts a pairing.
         var seen=readKey("wakes");
+        if(seen!=null && seen>20){return null;}
         return line(seen==null || seen<=5?Rez.Strings.Hey:Rez.Strings.StillHere);
     }
     // The time and the date as this watch is set to show them. "TUE 12/22", or "12/22 週二". The day names
@@ -111,6 +118,15 @@ class WristController extends WristFace {
         var days=line(Rez.Strings.Days);var n=days.length()/7;var d=(date.day_of_week-1)*n;
         return Lang.format(line(Rez.Strings.Stamp),[days.substring(d,d+n),date.month,date.day]);
     }
+    // The date without the day of the week, for a row that it shares with a hint.
+    function dayOnly(date){
+        var s=dateLine(date),out="";
+        for(var i=0;i<s.length();i++){
+            var c=s.substring(i,i+1);
+            if("0123456789/".find(c)!=null){out+=c;}
+        }
+        return out;
+    }
     // How often the wearer answered a message and opened a longer one, and when they last did. It stays
     // on the watch. Three times retire the hint for that hold, and two weeks without any bring it back.
     var known=readKey("holds");
@@ -123,34 +139,28 @@ class WristController extends WristFace {
     function holdHint(){
         if(opened){return tip(1)?line(leaf+1<leaves()?Rez.Strings.HoldNext:Rez.Strings.HoldClose):null;}
         if(cue==null || cue["text"]==null || aside()){return null;}
-        if(cue["intro"]!=null){return answered<0?line(Rez.Strings.HoldReply):null;}
         if((plainLine() && !paged() || remote && cue["choices"]!=null) && tip(0)){return line(Rez.Strings.HoldReply);}
         return paged() && tip(1)?line(Rez.Strings.HoldNext):null;
     }
 
     // ---- Pairing ----
 
-    var guiding=false,digits="",expireCode=0;
+    var digits="",expireCode=0;
     function needsPairing(){return syncEnabled() && readKey("watch")==null;}
     function pairingPending(){
         var attempt=readKey("attempt");
         return needsPairing() && attempt!=null && attempt>Time.now().value();
     }
-    // The last code is over without a pairing. The wearer already agreed, so skip the question.
+    // The last code is over without a pairing.
     function codeEnded(){return needsPairing() && readKey("ownCode")!=null && !awaitingPair();}
-    function askToPair(){
-        say({"text"=>line(Rez.Strings.AskPair),"choices"=>[line(Rez.Strings.Sure),line(Rez.Strings.Later)],"intro"=>true,
-            "replies"=>[null,line(Rez.Strings.LaterReply)],"reactions"=>["celebrate","leave"]},18000);
-        onMoment(:invite);
-    }
     function newCode(){
         var b=Cryptography.randomBytes(4);
         return ((((b[0]&127)<<24)|(b[1]<<16)|(b[2]<<8)|b[3])%1000000).format("%06d");
     }
-    // The first time the phone comes first: Muse has to be set up before it can ask for a code, and a
-    // code lasts ten minutes. The card with those steps waits as long as that takes.
+    // One hold shows the code. A step before it would be gone when the screen dims, while the code comes
+    // back on every raise until it ends. The card also says where to begin the first time.
     function beginPairing(){
-        digits="";guiding=false;dropKey("guide");onMoment(:code);
+        digits="";spelled=false;onMoment(:code);
         var now=Time.now().value();
         var last=readKey("digits");
         if(awaitingPair() && last!=null && now<last["expiresAt"]+360){
@@ -161,7 +171,7 @@ class WristController extends WristFace {
         }
         // The relay ties a code to one device secret, so new digits need a new secret.
         var code=newCode();
-        saveKey("device",uid());saveKey("ownCode",code);dropKey("later");
+        saveKey("device",uid());saveKey("ownCode",code);newKeys();
         saveKey("digits",{"code"=>code,"expiresAt"=>now+600});
         saveKey("attempt",now+650);linking=true;
         // Rounds are five minutes apart. Hold the first one for a minute, the time it takes to
@@ -181,6 +191,18 @@ class WristController extends WristFace {
     function shownCode(){
         return digits.length()==6 && Time.now().value()<expireCode?digits.substring(0,3)+" "+digits.substring(3,6):null;
     }
+    // The QR code is on the card, or the digits are. The digits are for a phone that cannot scan.
+    var spelled=false,scan=null,scanFor="",half=null;
+    function scanning(){return pairPage()!=null && !spelled && shownCode()!=null;}
+    // The squares of the QR code, one number per row, once `scan` is not null. Half of the work in each picture.
+    function prepareScan(){
+        if(!digits.equals(scanFor)){scanFor=digits;scan=null;half=null;}
+        if(scan!=null){return;}
+        try{
+            if(half==null){half=qrWords(pairPage()+digits+keyPrint());WatchUi.requestUpdate();}
+            else{scan=qrRows(half);half=null;}
+        }catch(e){spelled=true;}
+    }
     // Asked for in the phone settings. Drops the old credential and starts over with a new code.
     function pairAgain(){
         remote=false;clearCue();pending=false;recall=false;reopenId=null;performance=null;
@@ -199,31 +221,26 @@ class WristController extends WristFace {
     function press(x,y){
         if(!lit){return false;}
         if(busy()){return true;}
-        if(guiding){beginPairing();return changed();}
         var garmin=pageAt(x,y);
         if(garmin!=null){return openPage(garmin);}
         if(!syncEnabled()){return offlinePress(x,y);}
-        if(linking){linking=false;return changed();}
+        if(linking){
+            if(scanning()){spelled=true;}else{linking=false;}
+            return changed();
+        }
         if(plainLine()){return pressLine(x,y);}
         if(cue!=null && cue["choices"]!=null){return pressQuestion(x,y);}
         if(cue!=null){return false;}
         var part=zone(x,y);
-        if(needsPairing() && (part==:header || hint()!=null && hitWords(x,y))){return pressPairing(x,y);}
+        // The bubble or the time starts the pairing, never the character itself.
+        if(needsPairing() && (part==:header || hint()!=null && hitWords(x,y))){beginPairing();return changed();}
         // A line waits behind the three dots. Holding the character or anything above it opens the line.
-        if(hasMore() && (part==:header || part==:character)){showInbox(true);return changed();}
+        if(hasMore() && (part==:header || part==:character || part==:scene)){showInbox(true);return changed();}
+        if(part==:scene){return scenePress(x,y);}
         if(part==:footerArea){return footerPress();}
         return part==:character?characterPress():false; // Once paired, holding the time does nothing.
     }
     function changed(){WatchUi.requestUpdate();return true;}
-    // The bubble leads through the pairing, never the character itself. The time still does after "later".
-    function pressPairing(x,y){
-        var bubble=hint()!=null && hitWords(x,y);
-        if(awaitingPair() || codeEnded()){beginPairing();}
-        else if(readKey("guide")==null){askToPair();}
-        else if(bubble){beginPairing();}
-        else{guiding=true;onMoment(:guide);}
-        return changed();
-    }
     // Holding a line without choices says it was read. A longer note opens first.
     function pressLine(x,y){
         if(!shown && !opened){return false;}
@@ -250,10 +267,6 @@ class WristController extends WristFace {
         var online=remote;
         if(index<0 || !choose(index)){return false;}
         if(online){learn(0);}
-        else if(cue["intro"]!=null){
-            if(index==0){clearCue();dropKey("later");saveKey("guide",true);guiding=true;onMoment(:guide);return changed();}
-            saveKey("later",true);
-        }
         noteUntil=0;
         onChosen(index);
         return changed();
@@ -263,6 +276,7 @@ class WristController extends WristFace {
         var part=zone(x,y);
         if(part==:footerArea){return footerPress();}
         if(part==:character){return characterPress();}
+        if(part==:scene){return scenePress(x,y);}
         if(part==null){return false;}
         msg(line(Rez.Strings.SyncPaused));return changed();
     }
@@ -272,8 +286,14 @@ class WristController extends WristFace {
         react(free);
         return changed();
     }
+    // Calling the character is a greeting as well.
+    function scenePress(x,y){
+        recordGreeting(cue==null && !pending);
+        comeTo(x,y);
+        return changed();
+    }
     // The numbers are hidden while there is something to read, to answer or to pair.
-    function pageAt(x,y){return linking || guiding || busy() || (cue!=null && !aside())?null:metricAt(x,y);}
+    function pageAt(x,y){return linking || busy() || (cue!=null && !aside())?null:metricAt(x,y);}
     // Not every watch has every page.
     function openPage(type){
         try{Complications.exitTo(new Complications.Id(type));}catch(e){return false;}
@@ -413,7 +433,7 @@ class WristController extends WristFace {
     }
     // Before anything moves. The pairing screen returns until the attempt ends.
     function resumeSession(){
-        performance=null;lit=true;
+        performance=null;lit=true;showed=false;foldedId=null;
         if(pairingPending()){linking=true;}
         takeNext();
         if(syncOverdue()){schedule();}
@@ -427,7 +447,8 @@ class WristController extends WristFace {
             dimmed=true;
             if(System.getTimer()-started>=3000){settle();}
         }
-        byHand=false;lit=false;linking=false;guiding=false;
+        if(lit && !byHand){giveBack();}
+        byHand=false;lit=false;linking=false;nextAt=0;
         if(remote){closeRemote();}
         clearCue();
     }
@@ -444,8 +465,16 @@ class WristController extends WristFace {
             if(performance==null){performance=newPerformance();}
             performance.refresh();planAt=now+1000;
         }
-        if(!busy()){showInbox(false);}
-        if(linking){loadCode();}
+        if(!busy()){
+            var ready=now>=nextAt;
+            if(ready && cue==null && !linking){takeNext();}
+            // Only what has not been seen yet waits for the reaction. The dots are there at once.
+            if(ready || cue!=null || readKey("inbox")==null || readKey("count")!=0){showInbox(false);}
+        }
+        if(linking){
+            loadCode();
+            if(scanning()){prepareScan();}
+        }
         words=hint();
     }
     // Last in every onUpdate that drew the cue.
@@ -469,7 +498,7 @@ class WristController extends WristFace {
         }
         if(!syncEnabled()){
             if(remote && viewId!=null){saveKey("open",[cue["id"],viewId]);}
-            clearCue();performance=null;pending=false;recall=false;linking=false;guiding=false;reopenId=null;noteUntil=0;
+            clearCue();performance=null;pending=false;recall=false;linking=false;reopenId=null;noteUntil=0;
         }else{
             var old=readKey("open");
             if(old!=null && !remote){queueEvent(old[0],"view",{"viewId"=>old[1],"state"=>"hidden"});closeOpen();}

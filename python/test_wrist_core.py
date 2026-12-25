@@ -19,20 +19,29 @@ class CoreTests(unittest.TestCase):
             next_step({'busy':False},None)
 
     def test_required_action(self):
-        from wrist_core import next_reason, required_action, satisfies
+        from wrist_core import MOOD_AHEAD, MOOD_FRESH, MOOD_MINIMUM, next_reason, required_action, satisfies
         idle = dict(now=1000, busy=False)
         self.assertEqual(required_action(idle), 'mood')
         self.assertEqual(required_action(dict(now=1000, busy=True), dict(expiresAt=1600)), 'mood')
         self.assertIsNone(required_action(idle, dict(expiresAt=1601)))
+        # While the assistant is awake a mood gets old before it ends. One of unknown age counts to its end.
+        for age, due in ((MOOD_FRESH-601, None), (MOOD_FRESH-600, 'mood'), (MOOD_FRESH+60, 'mood')):
+            self.assertEqual(required_action(idle, dict(startedAt=1000-age, expiresAt=90000)), due, age)
+        self.assertEqual(required_action(idle, dict(startedAt=990, expiresAt=1600)), 'mood')
+        self.assertIsNone(required_action(idle, dict(startedAt=None, expiresAt=90000)))
+        self.assertTrue(MOOD_AHEAD < MOOD_FRESH < 5*3600 < MOOD_MINIMUM)  # The schedule in SKILL.md wakes it every five hours.
         self.assertIsNone(required_action(dict(now=1000)))
         self.assertEqual(next_step({'busy':True},[],required='mood'),'perform')
         self.assertEqual(next_step({'busy':True},[{}],required='mood'),'process_results')
         self.assertEqual(next_step({'busy':False},[],True,'mood'),'wait')
         self.assertEqual(next_reason({'busy':True},[],required='mood'),'mood_due')
-        self.assertFalse(satisfies('mood','act',dict(duration=7200)))
+        self.assertFalse(satisfies('mood','act',dict(duration=MOOD_MINIMUM)))
         self.assertFalse(satisfies('mood','act',dict(gesture='tease')))
-        self.assertFalse(satisfies('mood','say',dict(action='rest',duration=7200)))
-        self.assertTrue(satisfies('message','say',{}) and not satisfies('message','skip',{}))
+        self.assertFalse(satisfies('mood','act',dict(action='rest',duration=MOOD_MINIMUM-1)))
+        self.assertTrue(satisfies('mood','act',dict(action='rest',duration=MOOD_MINIMUM)))
+        self.assertFalse(satisfies('mood','say',dict(action='rest',duration=MOOD_MINIMUM)))
+        for due in ('message','reply','news'):
+            self.assertTrue(satisfies(due,'say',{}) and not satisfies(due,'skip',{}))
 
     def test_message_due(self):
         from wrist_core import MESSAGE_GAP, message_due, next_reason, required_action
@@ -55,6 +64,75 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(next_reason(seen(60, shown=True, is_open=True), []), 'ready')
         self.assertEqual(next_reason(due, [], True, 'message'), 'quiet_hours')
 
+    def test_what_happens_now_comes_before_what_was_written_ahead(self):
+        from wrist_core import CHECK_GAP, MESSAGE_GAP, NEWS_SETTLED, message_due, next_reason, next_step
+        def state(age, **fields):
+            last = dict(at=50000-age, shown=False, open=True, **({'prepared': True} if fields.pop('prepared', False) else {}))
+            return dict(dict(now=50000, busy=True, lastMessage=last), **fields)
+        # A line written ahead is no word of an assistant that is here, whether it was seen or not.
+        self.assertEqual(message_due(state(1, prepared=True)), 'message')
+        self.assertIsNone(message_due(state(1)))
+        # Something noted after the last message is news, also while that message waits and however soon it came.
+        # Notes settle first. A chat that goes on and on does not put off the first one.
+        fresh = 50000-NEWS_SETTLED
+        for age, notes, due in ((1000, [fresh], 'news'), (1000, [fresh+1], None), (1000, [], None), (1000, [49000], 'news'),
+                                (1000, [48999], None), (1000, [48000], None), (1000, [48000, fresh+1], None),
+                                (1000, [48000, *range(49100, 50000, 90)], 'news')):
+            self.assertEqual(message_due(state(age, notes=notes)), due, (age, notes))
+        self.assertEqual(message_due(state(1000, notes=[fresh], prepared=True)), 'news')
+        self.assertEqual(message_due(dict(now=50000, busy=False, lastMessage=None, notes=[fresh])), 'news')
+        self.assertEqual(message_due(state(1000, notes=[fresh], lastAnsweredAt=49500)), 'reply')
+        self.assertIsNone(message_due(dict(now=50000, busy=False, notes=[fresh])))
+        self.assertEqual((next_step(state(1), [], required='news'), next_reason(state(1), [], required='news')), ('speak', 'news_due'))
+        self.assertTrue(60 < NEWS_SETTLED < CHECK_GAP < MESSAGE_GAP)  # Whoever noted it gets time to say it first.
+
+    def test_lines_written_ahead(self):
+        from wrist_core import LATER_FIRST, LATER_LAST, LATER_LIMIT, LATER_PLAN, LATER_STEP, MESSAGE_GAP, WINK, check_later
+        limits = dict(text=24, choice=5)
+        line, ask = dict(after=LATER_FIRST, text='Dusk'), dict(after=LATER_FIRST+LATER_STEP, text='Still up?', choices=['Y', 'N'])
+        full = [dict(line, after=LATER_FIRST+n*LATER_STEP) for n in range(LATER_LIMIT)]
+        for good in ([line], [line, dict(ask, replies=['Ha.', None], reactions=[None, 'relax'])], full,
+                     [dict(line, action='rest', expression='sleepy', after=LATER_LAST)]):
+            check_later(good, limits, 24, WINK)
+        # An assistant that is awake speaks before the first of them is due.
+        self.assertGreater(LATER_FIRST, MESSAGE_GAP)
+        # When nobody opens the chat, they fill the five hours until the schedule wakes it.
+        times = [0, *LATER_PLAN, 5*3600]
+        self.assertLess(max(b-a for a, b in zip(times, times[1:])), 5400)
+        for bad in (None, {}, [], [line]*2, [ask, line], full+[dict(line, after=LATER_LAST)], [dict(line, after=LATER_FIRST-1)],
+                    [dict(line, after=LATER_LAST+1)], [dict(line, after='2700')], [dict(line, after=True)], [dict(text='Dusk')],
+                    [dict(after=LATER_FIRST)], ['Dusk'], [dict(line, more='x')], [dict(line, look='day')], [dict(line, later=[line])],
+                    [dict(line, text='')], [dict(line, text='x'*25)], [dict(ask, choices=['Y'])], [dict(line, replies=['a', 'b'])]):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                check_later(bad, limits, 24, WINK)
+        with self.assertRaises(ValueError):
+            check_later([dict(line, expression='smile')], limits, 24, PLAIN)
+
+    def test_when_a_line_written_ahead_goes_out(self):
+        from wrist_core import AWAY, CHECK_GAP, LATER_KEPT, prepared_line
+        later = [dict(after=2700), dict(after=4500), dict(after=10000)]
+        def line(now, ended=600, seen=None):
+            return prepared_line(later, 0, ended, now-300 if seen is None else seen, now)
+        self.assertEqual([line(at) for at in (2699, 2700, 4500, 4500+LATER_KEPT-1, 4500+LATER_KEPT, 9999, 10000)],
+                         [None, 0, 1, 1, None, None, 2])
+        # One that would have to leave again at once stays away, so a question can still be answered.
+        self.assertEqual([line(at) for at in (4500-CHECK_GAP, 4500-CHECK_GAP+1, 4499)], [0, None, None])
+        # Whoever is awake has a quarter of an hour after the message is over, or after an answer.
+        self.assertEqual([line(4500, ended) for ended in (4500-CHECK_GAP, 4500-CHECK_GAP+1)], [1, None])
+        # A watch that was away has to call once before.
+        self.assertEqual([line(4500, seen=seen) for seen in (4500-AWAY+1, 4500-AWAY)], [1, None])
+
+    def test_a_long_press_waits_a_day(self):
+        from wrist_core import GREETING_KEPT, greeting_offer
+        def offer(age, **fields):
+            intent = dict(revision=3, value=dict(intent='greet', occurredAt=100000-age), expiresAt=100000-age+GREETING_KEPT)
+            return greeting_offer(dict(dict(now=100000, busy=False, intent=intent), **fields), [])
+        self.assertEqual((offer(125)['requestId'], offer(125)['minutesAgo']), ('greet-3', 2))
+        self.assertEqual(offer(GREETING_KEPT-60)['minutesAgo'], GREETING_KEPT//60-1)
+        self.assertEqual(offer(-30)['minutesAgo'], 0)  # Its clock runs ahead.
+        self.assertIsNone(offer(GREETING_KEPT))
+        self.assertIsNone(offer(60, greetingHandled=True))
+
     def test_levels(self):
         import re
         from pathlib import Path
@@ -70,8 +148,12 @@ class CoreTests(unittest.TestCase):
             self.assertIsNone(unsupported(least, gesture))
         self.assertEqual(unsupported(least, dict(hold=[dict(action='feed', expression='smile')]))[0], 'action')
         self.assertEqual(unsupported(full, dict(stages=[dict(action='idle', expression=['smile'])]))[0], 'expression')
+        self.assertEqual(unsupported(full, dict(text='x', later=[dict(expression='smile'), dict(expression='lava')]))[0], 'expression')
         self.assertEqual(display_profile(PLAIN)['toolLimits']['hold'], 0)
-        self.assertEqual({name for _, name in LOOK_HOURS}, set(LOOKS))
+        self.assertLessEqual({name for _, name in LOOK_HOURS}, set(LOOKS))
+        before = abilities(1)
+        self.assertEqual((set(full['expressions'])-set(before['expressions']), set(LOOKS)-set(before['looks'])),
+                         ({'melt', 'play_dead', 'peek_dead'}, {'eve'}))
         self.assertEqual(sorted(hour for hour, _ in LOOK_HOURS), [hour for hour, _ in LOOK_HOURS])
         # The number the watch sends. The copy in a face has only the python part.
         sync = Path(__file__).resolve().parents[1]/'watch/Sync.mc'

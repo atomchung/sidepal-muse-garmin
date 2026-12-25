@@ -25,7 +25,7 @@
 ## 命名
 
 - 動作名稱用小寫英文與底線，說明用一句英文寫畫面上看得到的事，例如 `Droops.`。Muse 只看得到這句話，看不到畫。
-- 表情和動作可以分開畫時才列 `expressions`，名稱只能從共用的 12 個裡選，會幾個列幾個，`deadpan` 必備，因為沒有指定表情時就用它（自動檢查）：grumpy、surprised、smile、wink、laugh、sleepy、eyeroll、deadpan、raise_brow、suppress_laugh、resigned、blank。
+- 表情和動作可以分開畫時才列 `expressions`，名稱只能從共用的 15 個裡選，會幾個列幾個，`deadpan` 必備，因為沒有指定表情時就用它（自動檢查）：grumpy、surprised、smile、wink、laugh、sleepy、eyeroll、deadpan、raise_brow、suppress_laugh、resigned、blank、melt（融化成一攤）、play_dead（翻肚裝死）、peek_dead（裝死時睜一隻眼偷看）。
 - 一個動作已經包含表情時不列 `expressions`，也不要借用表情名稱當動作代號。
 - 需要共用清單沒有的表情時，先改 Wrist Core 的清單，再畫。
 

@@ -17,7 +17,7 @@ Muse 自選沉默、表演、單句或二選一。`wrist_core.dialogue` 檢查�
 
 `canBranch` 為真時，ask 可帶 `replies`，依選項順序寫接話，不接話的一邊填 null，例如 `["行，你游。我數。",null]`。只有選中的一邊有預寫台詞時，結果才帶 `plannedReply`，它不表示已讀。`canReact` 為真時可帶 `reactions`，各邊是 `gesture` 或 null。兩者分開協商，舊錶面不會收到自己不懂的欄位。
 
-使用者長按角色後，`turn` 的 `greeting` 提供 `requestId`。回應用普通的 say、ask 或 act，沿用該 ID，重試不換 ID。中轉在寫入時再確認這是最新的一次招呼。
+使用者長按角色後，`turn` 的 `greeting` 提供 `requestId`。回應用普通的 say、ask 或 act，沿用該 ID，重試不換 ID。中轉把招呼保留一天，在寫入時再確認這是最新的一次。
 
 ## 錶端訊息生命週期
 
@@ -33,4 +33,4 @@ Wrist Core 收到一次有效選擇就鎖定答案，先存入本機佇列，立
 
 回傳成功後移除同題的顯示回執。因此已回答的題目可能沒有顯示回報。replyTiming 僅在錶上保留最後一筆結案的點選秒數、服務端 answeredAt、手錶收到回應的秒數及 HTTP 狀態。舊佇列的點選秒數與未成功的 answeredAt 為空，裝置與伺服器時鐘可能有差異。沒有上傳點選時間。未確認的回答保留在 events。
 
-Muse 需獨立執行 observe，處理 results 後才 ack。ready 允許發話，不代表已有排程。角色層只定義熱區、素材、動作和文案。雙選題可預先附 replies 或 reactions，按下立即呈現，避免等待下一輪網路。未收到伺服器確認前不可提示已送達。
+Muse 需獨立執行 observe，處理 results 後才 ack。ready 允許發話，不代表 Muse 正醒著；它睡著時手錶有什麼，見[工具指令](tools.md#muse-睡著的時候)。角色層只定義熱區、素材、動作和文案。雙選題可預先附 replies 或 reactions，按下立即呈現，避免等待下一輪網路。未收到伺服器確認前不可提示已送達。

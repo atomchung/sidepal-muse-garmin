@@ -13,7 +13,7 @@ function recordGreeting(available){
     schedule();
 }
 function closeOpen(){dropKey("open");}
-// A message that arrived while another one was on screen waits for the next raise.
+// A message that arrived while another one was on screen waits until that one is done, or for the next raise.
 function takeNext(){
     var next=readKey("next");
     if(next!=null && readKey("open")==null && next["expiresAt"]>Time.now().value()){newInbox(next);}
@@ -123,7 +123,11 @@ class WristFace extends WatchUi.WatchFace {
     // The wearer held a line without choices: they have read it, now or on a second look. It does
     // not come back.
     var taken=false;
+    // Until then the character reacts to a hold. A message that waits comes right after, without another raise.
+    var nextAt=0;
+    function reactFirst(){nextAt=System.getTimer()+2000;}
     function takeLine(){
+        reactFirst();
         if(remote){taken=true;closeRemote();taken=false;}
         else{
             var id=cue["id"];var view=cue["view"];
@@ -144,9 +148,11 @@ class WristFace extends WatchUi.WatchFace {
         }
         opened=true;readOn();return true;
     }
-    function readOn(){if(cue["choices"]==null){until=System.getTimer()+30000;}}
+    // Every page folds by itself.
+    function readOn(){until=System.getTimer()+30000;}
     // Leaves the message waiting behind its three dots. A question must not reopen by itself.
     function closeMore(){
+        reactFirst();
         if(!remote){clearCue();return;}
         var id=cue["id"];
         closeRemote();
@@ -159,15 +165,30 @@ class WristFace extends WatchUi.WatchFace {
     function replayEnded(seconds){
         return replaying && !opened && (seconds>=cue["expiresAt"] || readKey("watch")==null);
     }
+    // A line to read. It leaves by itself, whether the wearer holds it or not.
+    function readable(){return cue["choices"]==null && cue["text"]!=null;}
+    // The relay closes a line within seconds of its first display, and that may come back while it is still read.
+    function withdrawn(){return readable()?readKey("watch")==null:!currentQuestion();}
     function expireCue(now,time){
-        if(replayEnded(time) || (until>0 && now>=until) || (remote && (time>=cue["expiresAt"] || !currentQuestion()))){
+        if(replayEnded(time) || (until>0 && now>=until) || (remote && (time>=cue["expiresAt"] || withdrawn()))){
+            if(remote && cue["choices"]!=null){foldedId=cue["id"];reopenId=null;reopenUntil=0;}
             if(remote){closeRemote();}else{clearCue();}
         }
     }
     function replay(item){
         reset();cue=item;remote=false;replaying=true;shown=false;
-        started=System.getTimer();until=started+8000;
+        started=System.getTimer();until=started+LINE_MS;showed=true;
         presentCue(cue);
+    }
+    // A line shows by itself on two raises, once on each. After that it waits behind the dots.
+    const LINE_RAISES=2,LINE_MS=10000,ASK_MS=20000;
+    // A question that folded by itself. It stays behind the dots until the next raise.
+    var foldedId=null;
+    var showed=false;
+    // The screen may light up when nobody looks. A line cut off at once has not had its turn.
+    function giveBack(){
+        var n=readKey("count");
+        if(cue!=null && readable() && cue["id"]!=null && shown && !opened && n!=null && n>0 && System.getTimer()-started<3000){saveKey("count",n-1);}
     }
     function showInbox(manual){
         pending=false;recall=false;
@@ -179,7 +200,10 @@ class WristFace extends WatchUi.WatchFace {
             if(saved["expiresAt"]<=Time.now().value() || readKey("watch")==null){
                 dropKey("lastText");return;
             }
-            if(!manual){recall=true;return;}
+            var times=readKey("count");
+            if(times==null){times=LINE_RAISES;}
+            if(!manual && (showed || times>=LINE_RAISES)){recall=true;return;}
+            if(!manual){saveKey("count",times+1);}
             replay(saved);
             return;
         }
@@ -189,11 +213,13 @@ class WristFace extends WatchUi.WatchFace {
             reopenId=inbox["id"];reopenUntil=Time.now().value()+45;
         }
         var resume=reopenId!=null && inbox["id"].equals(reopenId) && Time.now().value()<reopenUntil;
-        if(!manual && !resume && inbox["choices"]!=null && count!=null && count>=2){pending=true;return;}
+        if(!manual && !resume && inbox["choices"]!=null && (inbox["id"].equals(foldedId) || (count!=null && count>=2))){pending=true;return;}
         if(!manual && until>System.getTimer()){return;}
         reset();until=0;cue=inbox;remote=true;started=System.getTimer();answered=-1;
         presentCue(cue);
-        if(cue["choices"]==null){until=started+cue["durationSec"]*1000;}
+        // Without words it is a short act.
+        if(readable()){until=started+LINE_MS;showed=true;}
+        else{until=started+(cue["choices"]!=null?ASK_MS:cue["durationSec"]*1000);}
     }
     function markShown(){
         if(!remote || viewId!=null){return;}

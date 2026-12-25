@@ -129,6 +129,9 @@ def run(image: Image.Image, operations: list, files: dict, k: int) -> None:
         elif name == "fillEllipse":
             x, y, w, h = a
             draw.ellipse([(x - w) * k, (y - h) * k, (x + w) * k, (y + h) * k], fill=ink)
+        elif name == "drawEllipse":
+            x, y, w, h = a
+            draw.ellipse([(x - w) * k, (y - h) * k, (x + w) * k, (y + h) * k], outline=ink, width=int(pen * k))
         elif name == "fillPolygon":
             draw.polygon([(x * k, y * k) for x, y in a[0]], fill=ink)
         elif name == "fillRectangle":
@@ -146,6 +149,12 @@ def run(image: Image.Image, operations: list, files: dict, k: int) -> None:
                 picture = picture.convert("RGBA")
             else:
                 picture = Image.open(files[art]).convert("RGBA")
+            if name == "drawBitmap2" and len(a) > 7 and a[7]:
+                picture = picture.crop((a[7][0], a[7][1], a[7][0] + a[7][2], a[7][1] + a[7][3]))
+            if name == "drawBitmap2" and len(a) > 6 and a[6]:
+                m, (u, v) = a[6], a[7][:2] if a[7] else (0, 0)  # the matrix counts from the whole picture
+                turned(image, picture, x, y, [*m[:2], m[2] + m[0] * u + m[1] * v, *m[3:5], m[5] + m[3] * u + m[4] * v], a[4], k)
+                continue
             size = [max(1, round(v * scale * k)) for v in picture.size]
             picture = picture.resize(size, Image.Resampling.NEAREST if name == "drawBitmap2" and a[5] else Image.Resampling.BICUBIC)
             if name == "drawBitmap2" and a[4] is not None:
@@ -160,6 +169,23 @@ def run(image: Image.Image, operations: list, files: dict, k: int) -> None:
             whole = (image.copy(), edges) if a else None
         elif name != "setAntiAlias":
             raise ValueError(f"cannot draw {name}")
+
+
+def turned(image, picture, x, y, m, tint, k):
+    """A picture under a whole matrix. Its corners say how much of the screen it covers."""
+    p, q, r, s, t, u = m
+    corners = [(p * i + q * j + r + x, s * i + t * j + u + y) for i in (0, picture.width) for j in (0, picture.height)]
+    left, top = (int(min(c[n] for c in corners) * k) - 1 for n in (0, 1))
+    right, bottom = (int(max(c[n] for c in corners) * k) + 2 for n in (0, 1))
+    det = p * t - q * s
+    if abs(det) < 1e-6:
+        return
+    ox, oy = left / k - x - r, top / k - y - u
+    back = (t / det / k, -q / det / k, (t * ox - q * oy) / det, -s / det / k, p / det / k, (p * oy - s * ox) / det)
+    picture = picture.transform((right - left, bottom - top), Image.Transform.AFFINE, back, Image.Resampling.BILINEAR)
+    if tint is not None:
+        picture = ImageChops.multiply(picture, Image.new("RGBA", picture.size, (*rgb(tint), 255)))
+    image.paste(picture, (left, top), picture)
 
 
 def draw(scenes: list) -> dict:

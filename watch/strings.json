@@ -3,10 +3,6 @@
   "Days": "SUNMONTUEWEDTHUFRISAT",
   "Stamp": "$1$ $2$/$3$",
   "FoundMe": "Paired with Muse!",
-  "AskPair": "Pair with Muse?",
-  "Sure": "Sure",
-  "Later": "Later",
-  "LaterReply": "Hold the time to pair.",
   "NotYet": "Not yet. Hang on.",
   "SyncPaused": "Sync paused",
   "Linked": "Linked",
@@ -17,34 +13,20 @@
   "Hey": "Hey. Hold to pair.",
   "StillHere": "Hold here to pair.",
   "GiveCode": "Pairing code for Muse",
-  "GuideTitle": "First, on your phone",
-  "GuideHold": "Hold when Muse asks",
-  "Ready": "Code? Hold here",
+  "OpenPage": "On your phone, open",
   "Checking": "Checking with Muse",
   "HoldReply": "HOLD TO REPLY",
   "HoldNext": "HOLD FOR NEXT",
   "HoldClose": "HOLD TO CLOSE",
-  "Guide": {
-   "store": [
-    "1. Open Connect IQ",
-    "2. {name} > Settings",
-    "3. Copy no. 1 to Muse"
-   ],
-   "side": [
-    "1. Open Muse",
-    "2. Paste the setup note",
-    "3. It asks for a code"
-   ]
+  "First": {
+   "store": "New? Phone settings",
+   "side": "New? Start in Muse"
   }
  },
  "zht": {
   "Days": "日一二三四五六",
   "Stamp": "$2$/$3$ 週$1$",
   "FoundMe": "配對好了！",
-  "AskPair": "要和 Muse 配對嗎？",
-  "Sure": "好啊",
-  "Later": "晚點",
-  "LaterReply": "好，想配對就長按時間。",
   "NotYet": "還沒好，再等一下",
   "SyncPaused": "同步已暫停",
   "Linked": "已連上",
@@ -55,34 +37,20 @@
   "Hey": "嘿，長按配對 Muse",
   "StillHere": "我還在，長按配對",
   "GiveCode": "把配對碼告訴 Muse",
-  "GuideTitle": "先用手機開始",
-  "GuideHold": "Muse 要碼時，長按",
-  "Ready": "Muse 要碼時，長按",
+  "OpenPage": "用手機打開",
   "Checking": "正在問 Muse",
   "HoldReply": "長按回應",
   "HoldNext": "長按翻頁",
   "HoldClose": "長按關閉",
-  "Guide": {
-   "store": [
-    "1. 打開 Connect IQ",
-    "2. {name} > 設定",
-    "3. 複製第 1 段給 Muse"
-   ],
-   "side": [
-    "1. 打開 Muse",
-    "2. 貼上安裝說明",
-    "3. 等 Muse 問配對碼"
-   ]
+  "First": {
+   "store": "第一次？看手機設定",
+   "side": "第一次？先打開 Muse"
   }
  },
  "zhs": {
   "Days": "日一二三四五六",
   "Stamp": "$2$/$3$ 周$1$",
   "FoundMe": "配对好了！",
-  "AskPair": "要和 Muse 配对吗？",
-  "Sure": "好啊",
-  "Later": "晚点",
-  "LaterReply": "好，想配对就长按时间。",
   "NotYet": "还没好，再等一下",
   "SyncPaused": "同步已暂停",
   "Linked": "已连上",
@@ -93,34 +61,20 @@
   "Hey": "嘿，长按配对 Muse",
   "StillHere": "我还在，长按配对",
   "GiveCode": "把配对码告诉 Muse",
-  "GuideTitle": "先用手机开始",
-  "GuideHold": "Muse 要码时，长按",
-  "Ready": "Muse 要码时，长按",
+  "OpenPage": "用手机打开",
   "Checking": "正在问 Muse",
   "HoldReply": "长按回应",
   "HoldNext": "长按翻页",
   "HoldClose": "长按关闭",
-  "Guide": {
-   "store": [
-    "1. 打开 Connect IQ",
-    "2. {name} > 设置",
-    "3. 复制第 1 段给 Muse"
-   ],
-   "side": [
-    "1. 打开 Muse",
-    "2. 贴上安装说明",
-    "3. 等 Muse 问配对码"
-   ]
+  "First": {
+   "store": "第一次？看手机设置",
+   "side": "第一次？先打开 Muse"
   }
  },
  "jpn": {
   "Days": "日月火水木金土",
   "Stamp": "$2$/$3$ $1$",
   "FoundMe": "ペアリング完了！",
-  "AskPair": "Museとペアリングする？",
-  "Sure": "いいよ",
-  "Later": "あとで",
-  "LaterReply": "了解！時刻の長押しで始められるよ",
   "NotYet": "もう少し待ってね",
   "SyncPaused": "同期を停止中",
   "Linked": "接続済み",
@@ -131,34 +85,20 @@
   "Hey": "長押しでMuseと連携",
   "StillHere": "ここを長押ししてね",
   "GiveCode": "このコードをMuseへ",
-  "GuideTitle": "まずスマホで",
-  "GuideHold": "コードは長押しで表示",
-  "Ready": "コードは長押しで",
+  "OpenPage": "スマホで開く",
   "Checking": "Museに確認中",
   "HoldReply": "長押しで返事",
   "HoldNext": "長押しで次へ",
   "HoldClose": "長押しで閉じる",
-  "Guide": {
-   "store": [
-    "1. Connect IQを開く",
-    "2. {name} > 設定",
-    "3. 1番をMuseに送る"
-   ],
-   "side": [
-    "1. Museを開く",
-    "2. 説明文を貼り付ける",
-    "3. コードを聞かれます"
-   ]
+  "First": {
+   "store": "初回はスマホの設定へ",
+   "side": "初回はMuseから"
   }
  },
  "fre": {
   "Days": "DIMLUNMARMERJEUVENSAM",
   "Stamp": "$1$ $3$/$2$",
   "FoundMe": "Muse est associé !",
-  "AskPair": "Associer Muse ?",
-  "Sure": "Oui",
-  "Later": "Plus tard",
-  "LaterReply": "OK. Maintenez l’heure.",
   "NotYet": "Encore un instant",
   "SyncPaused": "Synchro en pause",
   "Linked": "Connecté",
@@ -169,24 +109,14 @@
   "Hey": "Associer : maintenir",
   "StillHere": "Maintenir ici",
   "GiveCode": "Code à donner à Muse",
-  "GuideTitle": "D’abord au téléphone",
-  "GuideHold": "Code : maintenir ici",
-  "Ready": "Code : maintenir ici",
+  "OpenPage": "Sur le téléphone",
   "Checking": "Vérification avec Muse",
   "HoldReply": "Maintenir : répondre",
   "HoldNext": "Maintenir : suite",
   "HoldClose": "Maintenir : fin",
-  "Guide": {
-   "store": [
-    "1. Ouvrir Connect IQ",
-    "2. Paramètres {name}",
-    "3. Envoyer n° 1 à Muse"
-   ],
-   "side": [
-    "1. Ouvrir Muse",
-    "2. Coller le texte",
-    "3. Muse demande le code"
-   ]
+  "First": {
+   "store": "1re fois ? Voir tél.",
+   "side": "1re fois ? Ouvrir Muse"
   }
  }
 }

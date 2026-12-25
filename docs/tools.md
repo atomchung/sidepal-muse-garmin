@@ -11,8 +11,8 @@ Muse 用一個單檔工具 `WristTools.py` 操作使用者的所有錶面。中�
 | `catalog` | 離線列出 target、協定、指令、限制與角色能力 | 否 |
 | `turn` | 每輪唯一要跑的讀取：下一步與原因、結果、手錶狀態、可用選項、最近紀錄 | 否 |
 | `observe` | 舊版讀取，欄位比 turn 少 | 否 |
-| `say`／`ask`／`act` | 一句話、二選一、表演；標準輸入傳 JSON | 是 |
-| `preview <操作>` | 用同一份 JSON 在本機檢查，回 `sent: false` | 否 |
+| `say`／`ask`／`act` | 一句話、二選一、表演；標準輸入傳 JSON。`say`、`ask` 可以用 `mood` 一起換心情，見「心情與話一次送出」。送出前先在本機檢查，有錯就什麼都不送 | 是 |
+| `preview <操作>` | 只做上面那個檢查，回 `sent: false`。平常不需要 | 否 |
 | `skip` | 刻意沉默，標準輸入 `{"reason":"…"}`，最多 200 字。必給的動作還沒給時拒絕 | 否 |
 | `hook` | 給每 60 秒的 hook 執行：有新事件時印一行 `{"wake":[…]}`，沒有新事件或連不上時不輸出 | 否 |
 | `history`／`history <日期>` | 最近 60 則訊息與各自的結果；加日期（`2026-12-22`）時列到那一天為止 | 否 |
@@ -21,17 +21,18 @@ Muse 用一個單檔工具 `WristTools.py` 操作使用者的所有錶面。中�
 | `ack <ID>` | 處理完一個結果後確認 | 否 |
 | `settings`／`settings set` | 讀取或設定安靜時段 | 否 |
 | `faces` | 列出已加入的錶面、有沒有配對、目前戴哪款（`active`），以及可以加入的錶面（`available`） | 否 |
-| `pair <錶面>` | 從標準輸入讀六位配對碼。`available` 裡的錶面會先自動加入。新碼成功才取代舊配對 | 否 |
+| `pair <錶面>` | 從標準輸入讀配對碼：六位數字，掃 QR Code 來的後面多十二個字的核對碼（`123456-ABCDEFGHIJKL`）。`available` 裡的錶面會先自動加入。新碼成功才取代舊配對 | 否 |
 | `add <https 網址>` | 加入目錄裡沒有的錶面，例如自架的中轉。已有憑證時直接能用 | 否 |
 | `use <錶面>` | 手動指定戴哪款，等它連線後恢復自動判斷，最多等 15 分鐘。平常不需要 | 否 |
 
-`hook` 的事件前面加錶面名稱，例如 `wink:check_due`，有六種：新的結果、新的長按招呼、換了錶面（`on-<時間>`）、現在必須給的（`mood_due`、`message_due`、`reply_due`）、每 15 分鐘一次的查看（`check_due`），以及連線出了問題（`pairing_expired`、`relay:unreachable`）。結果、招呼、換錶面與連線問題只印一次；必須給的還沒給時每 5 分鐘再印一次，`check_due` 每 15 分鐘。招呼、必給與查看只看戴著的錶面，結果看所有錶面。
+`hook` 的事件前面加錶面名稱，例如 `wink:check_due`，有六種：新的結果、新的長按招呼、換了錶面（`on-<時間>`）、現在必須給的（`mood_due`、`message_due`、`reply_due`、`news_due`）、每 15 分鐘一次的查看（`check_due`），以及連線出了問題（`pairing_expired`、`relay:unreachable`）。結果、招呼、換錶面與連線問題只印一次；必須給的還沒給時每 5 分鐘再印一次，`check_due` 每 15 分鐘。招呼、必給與查看只看戴著的錶面，結果看所有錶面。
 
 - 查看從 Muse 上次執行 `turn`、`skip` 或送出內容起算，時間記在配對憑證旁的 `looked`。喚醒後沒有執行就 15 分鐘後再印。
+- 2 分鐘內有人執行過 `turn` 或送出內容時，必須給的與查看先不印。這時排程或聊天室裡的 Muse 多半正要處理，再叫一個 agent 會各說一句。使用者的回答和招呼照樣立刻印。
 - 只有使用者的回答會立刻喚醒，過期的題目等下次查看處理。安靜時段先在本機判斷，不連中轉也不印，期間的回答等時段結束。
 - 手錶超過 45 分鐘沒有取件，就當成沒戴或離線：查看、心情與說話都不喚醒，使用者的回答和招呼照舊。手錶再次取件後，下一次 `hook` 就恢復。
 - 配對失效時印 `<錶面>:pairing_expired`，所有中轉連續 30 分鐘連不上時印 `relay:unreachable`。各印一次，恢復後再發生才會再印。`next` 寫明要告訴使用者什麼。
-- 有 hook 時不需要另外的決策排程。
+- Muse 的電腦閒置幾分鐘就休眠，`hook` 也跟著停。[安裝說明](../SKILL.md)另建一個一天三次的排程把它叫醒，其餘時間見「Muse 睡著的時候」。
 
 ## 多款錶面
 
@@ -48,30 +49,31 @@ Muse 用一個單檔工具 `WristTools.py` 操作使用者的所有錶面。中�
 
 | 欄位 | 內容 |
 |---|---|
-| `next`、`why` | `next` 為 `process_results`、`perform`、`speak`、`ready` 或 `wait`。`why` 為 `results_pending`、`mood_due`、`message_due`、`reply_due`、`ready`、`message_waiting`、`message_open`、`quiet_hours`、`state_unknown`、`face_unavailable`（讀不到中轉，和手錶有沒有連線無關）、`tool_error`（工具自己出錯） |
-| `required` | 現在必須給的：`mood`、`message`、`reply` 或 null |
+| `next`、`why` | `next` 為 `process_results`、`perform`、`speak`、`ready` 或 `wait`。`why` 為 `results_pending`、`mood_due`、`message_due`、`reply_due`、`news_due`、`ready`、`message_waiting`、`message_open`、`quiet_hours`、`state_unknown`、`face_unavailable`（讀不到中轉，和手錶有沒有連線無關）、`tool_error`（工具自己出錯） |
+| `required` | 現在必須給的：`mood`、`message`、`reply`、`news` 或 null |
 | `steps` | 這個狀態下該做的事，短句 |
 | `active`、`faceChanged` | 戴著的錶面；剛換過時的前後兩款，否則為 null |
 | `inbox` | 各錶面待處理的回答或過期，以錶面名稱分組。只有 `answer.label` 是使用者的選擇 |
 | `unavailable`、`expired` | 這次讀不到的錶面；配對已失效的錶面。沒戴著的錶面有問題不影響戴著的那款 |
 | `problems` | `unavailable` 裡每款錶面讀不到的原因：`error`，有的話加 `status` 與 `detail`。`network` 是連不出去或逾時，`http_403` 多半是執行環境擋住連線，`http_5xx` 與中轉回的錯誤碼是中轉的問題，`tool_error` 是工具的問題。遇到斷線或 5xx 時，每隔 1 秒重試，最多共試 4 次；逾時不重試。同一次執行裡已經試滿或逾時的中轉，之後的請求只試一次 |
-| `history` | `next` 為 `speak` 或 `ready` 時才有。最近 60 則訊息，每則一行，見「歷史」 |
+| `history` | `next` 為 `speak`、`ready` 或 `perform` 時才有。最近 60 則訊息，每則一行，見「歷史」 |
 | `today` | `next` 不是 `wait` 時才有。今天與昨天 18:00 之後記下的事，每件一行，最多 12 件，見「今天的事」 |
-| `greeting` | 使用者長按錶面後，可用來回應的 `requestId` |
+| `bond` | 可以寫入時才有。`jokes`、`arc`，剛結束一條故事時帶一次 `ended`，以及用法 `how`，見「梗與小故事」 |
+| `greeting` | 使用者長按錶面後，可用來回應的 `requestId`，以及幾分鐘前按的（`minutesAgo`）。中轉保留一天 |
 | `quiet` | 安靜時段、時區、中轉時鐘的當地時間與是否生效 |
 | `watch` | `busy`、`lastQuestion`、`secondsSinceAnswer`、`lastTickle`、`performance`、`lastMessage`（上一則訊息的時間、有沒有顯示過、是否還開著）、`look`（Muse 選的造型，沒選時為 `auto`）、`lastSeen`（使用者上次在錶上看到的場景，見[使用者上次看到的場景](#使用者上次看到的場景)）與 `shows`（這支錶現在會的表情、動作與說明、造型、字數與組數上限） |
 | `can` | `replies`、`reactions`：手錶最近一次同步回報的能力 |
 | `limits` | 這個錶面的文字與選項長度上限 |
-| `options` | 可直接改寫的 JSON：`say`、`ask`、`act`，`mood` 與 `scenes`，能力許可時加 `ask_with_follow_up`。有獨立表情的錶面，`say`、`ask` 帶 `expression`。`next` 為 `perform` 或 `speak` 時只列能滿足 `required` 的項目 |
+| `options` | 可直接改寫的 JSON：`say`、`ask`、`act`，`mood` 與 `scenes`，能力許可時加 `ask_with_follow_up`。有獨立表情的錶面，`say`、`ask` 帶 `expression`。`say`、`ask` 帶 `turn`，原樣留著，見「替換」；時間還排得下時帶 `later`，不需要就拿掉。`next` 為 `perform` 或 `speak` 時只列能滿足 `required` 的項目。每項的 `run` 是要執行的操作 |
 | `recent` | 所有錶面合併的最近 8 筆行為紀錄 |
 
 ## 每輪流程
 
 1. 跑 `turn`。
-2. 有結果時，按事件 ID 去重，在對話裡接話，再 `ack` 該 ID（工具自己找來源錶面），然後重跑 `turn`。
-3. `next` 為 `perform` 時先給一個動作，再重跑 `turn`。做法見「必給的動作」。
+2. 有結果時，按事件 ID 去重，在對話裡接話，再 `ack` 該 ID（工具自己找來源錶面），然後重跑 `turn`。同一題先過期、後來又帶著回答出現，是使用者離線時選的，當成新的回答處理。
+3. `next` 為 `perform` 時給一個心情：單獨用 `act`，或在 `say`、`ask` 加 `mood`。做法見「必給的動作」。
 4. `next` 為 `speak` 時送一則 `say` 或 `ask`。`next` 為 `wait` 就不寫入。安靜時段仍可處理結果。
-5. `ready` 時可以沉默、`skip` 留下理由，或送一則：從 `options` 挑一個 JSON，替換所有 `<…>`，先 `preview`，再把完全相同的 JSON 交給同一個操作。含 `<…>` 的 JSON 會被拒絕。
+5. `ready` 時可以沉默、`skip` 留下理由，或送一則：從 `options` 挑一個 JSON，替換所有 `<…>`，交給 `run` 寫的操作。含 `<…>` 的 JSON 會被拒絕。
 6. 每則新互動用新的 `requestId`（1–80 個英數或 `_ : -`）。斷線或 5xx 時工具會自己用同一份內容重送，中轉只收一次；仍失敗再由你重試，沿用原 ID 與原內容。`accepted` 只代表中轉收件，`shown` 代表畫出，`hidden` 代表收起。
 
 ## 必給的動作
@@ -80,23 +82,76 @@ Muse 用一個單檔工具 `WristTools.py` 操作使用者的所有錶面。中�
 
 | 什麼時候必給 | 給什麼才算 |
 |---|---|
-| 沒有心情，或心情在 25 分鐘內結束（`mood_due`）。hook 只在剩 10 分鐘時為它喚醒，其餘等查看時一起換 | `act` 送 `mood` 或 `scenes`，總長至少 5400 秒 |
-| 沒有訊息在等著被看到（上一則已顯示、已過期，或從沒說過），而且距離上一則滿 1800 秒（`message_due`）；或使用者點了選項還沒接話（`reply_due`） | `say` 或 `ask` |
+| 沒有心情、心情在 25 分鐘內結束，或同一份心情已經演了 65 分鐘（`mood_due`）。hook 只在剩 10 分鐘或演了 80 分鐘時為它喚醒，其餘等查看時一起換 | `act` 送 `mood` 或 `scenes`，或 `say`、`ask` 帶 `mood`，總長至少 19800 秒 |
+| 使用者點了選項還沒接話（`reply_due`） | `say` 或 `ask` |
+| 上一則之後，Muse 又用 `note` 記了事情，從其中第一件起滿 2 分鐘（`news_due`）。離上一則多近都算；上一則還沒顯示也一樣，新的會換掉它 | `say` 或 `ask` |
+| 沒有訊息在等著被看到（上一則已顯示、已過期，或從沒說過），而且距離上一則滿 1800 秒；或上一則是 Muse 睡著時送出的預寫句子（`message_due`） | `say` 或 `ask` |
 
-缺心情時，`skip` 與其他寫入都會被拒，錯誤碼為 `mood_due`。該說話時只拒絕 `skip`。兩者同時到期時先給心情。心情與訊息分開傳，題目還開著時照樣可送。待處理的結果排在必給的動作之前。安靜時段內沒有必給的動作，`say` 與 `ask` 會被拒（`quiet_hours`）。
+缺心情時，`skip` 與沒帶心情的寫入都會被拒，錯誤碼為 `mood_due`。該說話時只拒絕 `skip`。兩者同時到期時，`steps` 會要求用一則帶 `mood` 的 `say` 或 `ask` 一起給。心情與訊息分開傳，題目還開著時照樣可送。待處理的結果排在必給的動作之前。安靜時段內沒有必給的動作，`say` 與 `ask` 會被拒（`quiet_hours`）。
 
-說話的規則看中轉回報的 `lastMessage` 與 `lastAnsweredAt`。上一則還沒顯示時，`why` 是 `message_waiting`，可以留著或換掉。
+說話的規則看中轉回報的 `lastMessage` 與 `lastAnsweredAt`，以及「今天的事」每一筆的時間。上一則還沒顯示時，`why` 是 `message_waiting`，可以留著或換掉。
+
+## 心情與話一次送出
+
+```json
+{"requestId":"m-42","text":"誰在等你，我沒有。","expression":"eyeroll","mood":"sulking"}
+```
+
+- `mood` 是一個 `vibe` 的名字，或 `options.mood`、`options.scenes` 的 JSON，不含 `requestId`。工具先送心情，再送話。整個指令先檢查過才開始送。
+- `vibe` 是現成的心情，會自己演 21600 秒：第一個姿態 5400 秒，之後照清單接著演，並自帶長按反應。旁邊給 `action`、`expression` 或 `look` 改第一個姿態，給 `hold` 換掉長按反應。給 `duration` 時只演第一個姿態那麼久。
+- `scenes` 的每一段也可以寫 `vibe`，用的是第一個姿態。`hold` 沒給時用第一段的。
+- 清單寫在 `python/wrist_core.py` 的 `VIBES`，依錶面分開。只有工具知道它們，手錶與中轉收到的是展開後的動作與表情，所以加一個不用更新錶面或中轉。沒有清單的錶面照舊寫動作。
+- 手錶畫不出第一個姿態的 `vibe` 不列；後面的姿態和長按反應，畫不出的略過。最近用過的三種 `vibe`，以及最近三則訊息的表情，不列在 `options`，硬要用仍然收。
+- 話沒送成時，心情可能已經換了。沿用原 `requestId` 和內容重試，中轉不會重複收。
+
+## 梗與小故事
+
+存在 `~/.config/wrist-assistant/bond.json`，所有錶面共用，不送到中轉。`say` 與 `ask` 用 `bond` 更新，訊息送出後才記：
+
+| 內容 | 規則 |
+|---|---|
+| `{"joke":"…"}` | 使用者接過的梗，40 字以內，留最近三個。再記一次同一個會排到最新 |
+| `{"arc":{"topic":"…","next":"…"}}` | 一條小故事，一次一條，`topic` 40 字、`next` 80 字以內。同一個 `topic` 再送是往前走，從第一次算起最多 48 小時 |
+| `{"arc":null}` | 結束故事 |
+
+帶著 `arc` 送出的題目，使用者看過、過期了、沒有點，下一次 `turn` 就結束那條故事，`ended` 寫原因。滿 48 小時也一樣。沒有顯示過或還開著的不算。
+
+## Muse 睡著的時候
+
+Muse 的電腦閒置幾分鐘就休眠，這段時間手錶只有它先留下的東西。使用者整天沒開聊天室時，只有排程每五小時叫醒它一次。原則是醒著說當下的事，先寫好的只補睡著的空檔。數字寫在 `python/wrist_core.py`，兩種中轉照同一份規則執行。
+
+**先寫好的句子。** `say` 與 `ask` 可以附 `later`，1 到 4 句：
+
+```json
+{"requestId":"m-41","text":"跑完了？腿還在嗎。","expression":"raise_brow",
+ "later":[{"after":3600,"text":"我替你把鞋晾著。","expression":"smile"},
+          {"after":9000,"text":"晚上想早點睡？","choices":["想","再看看"],"replies":["我先去鋪床。",null]}]}
+```
+
+- `after` 是這則訊息送出後的秒數，2700 到 21600，每句至少比前一句晚 1800。其他欄位和一般 `say`、`ask` 相同，不能帶 `more`。
+- 手錶來取件時，中轉才決定要不要放出一句。條件全部成立才放：沒有開著的訊息；上一則結束、使用者上次回答都滿 15 分鐘；那一句的時間到了而且沒過一小時；下一句不在 15 分鐘內；手錶上次取件在 45 分鐘內。錯過時間的跳過，不補送。
+- 手錶離開 45 分鐘以上，回來的第一次取件不放，因為 Muse 醒著的話，這時才會被叫來說話。
+- Muse 送出新的 `say` 或 `ask`，先前寫好的全部作廢，開著的那句也被換掉。Muse 醒來到說完話要一兩分鐘，手錶剛好在這時取件，仍可能拿到一句先寫好的，下一次取件就換成新的。
+- 放出後和一般訊息一樣能看、能回答。中轉的歷史與 `lastMessage` 用 `prepared` 記下它是哪一則訊息附的。沒人回答的預寫題目不進結果。
+- 放出的句子不算 Muse 說過話，它醒來就是 `message_due`。
+- `options` 的範本已排好時間：1、2、約 3、4.5 小時後，並標出到時候是當地幾點，Muse 只要寫句子。最晚排到安靜時段前 15 分鐘，排不下就不附。自己改時間排進安靜時段會被拒（`later_in_quiet_hours`）。
+
+**心情。** 一份心情至少五個半小時，撐得到下一次排程。Muse 醒著時約一小時多就會換新的，後面的只在它睡著時演。`scenes` 的第一段是現在，後面各段照那時候的時段寫。
+
+**長按。** 招呼在中轉保留一天，Muse 醒來再回。手錶送不出去時也留一天。
 
 ## 替換
 
 - 任何一則 `say` 或 `ask` 都會替換開著的訊息，`busy` 為真時照樣可送。使用者正在看的那一則等下次抬腕才換。
 - 沒有文字的短動作不能替換開著的訊息，錯誤碼 `message_waiting`；這時 `options` 不列 `act`，改用 `mood` 或 `scenes`。
+- 後寫的話不會被先寫的換掉：`say` 與 `ask` 的 `turn` 記下這則是看著哪一次 `turn` 寫的。之後使用者回答了題目、Muse 在別處說過話、又用 `note` 記了事，或換了錶面，送出就回 `turn_changed`，重跑 `turn` 再寫。先寫好的句子這時送出不算。`turn` 只在本機比對，不送到中轉；沒帶就不檢查。
 - 工具只用 `requestId` 去重。沒回答的題目可以用新的 ID 再問一次，文字相同也收。
+- 手錶只讓使用者選未過期的題目，所以離線時選的，過期後一天內送到都算數，並重新出現在結果裡。
 - 每次呼叫都是獨立的程序，任何聊天室都能發問。發問的聊天室可以用 `get <ID>` 直接讀答案，別處先 `ack` 也讀得到。
 
 ## 歷史
 
-每則一行：時間、文字、`[選項]`、結果。結果以這則訊息為準，有六種：`→ 選項`（點了）、`(seen)`（長按單句表示看到了）、`(shown, not tapped)`（顯示過沒點）、`(shown)`（顯示過，沒有選項）、`(not shown)`（沒有顯示過）、`(waiting)`（還在等第一次顯示）。顯示過但沒點，可以當成對話題不太感興趣的參考，同類累積幾次才算；沒有顯示過、沒有選項的都不算訊號。欄位 `key` 附說明，`older` 是沒列出的則數。
+每則一行：時間、文字、`[選項]`、結果。預寫的句子在選項後面加 `(prepared)`，見「Muse 睡著的時候」。結果以這則訊息為準，有六種：`→ 選項`（點了）、`(seen)`（長按單句表示看到了）、`(shown, not tapped)`（顯示過沒點）、`(shown)`（顯示過，沒有選項）、`(not shown)`（沒有顯示過）、`(waiting)`（還在等第一次顯示）。顯示過但沒點，可以當成對話題不太感興趣的參考，同類累積幾次才算；沒有顯示過、沒有選項的都不算訊號。欄位 `key` 附說明，`older` 是沒列出的則數。
 
 紀錄存在配對憑證旁的 `history.jsonl`，不設上限。每次讀取都向中轉補上最近一天的變化，因為手錶可能晚很久才回報顯示。重新配對或更新工具都保留。
 
@@ -104,6 +159,8 @@ Muse 用一個單檔工具 `WristTools.py` 操作使用者的所有錶面。中�
 ## 今天的事
 
 每個聊天室看不到彼此的對話，所以 Muse 在得知一件事的當下用 `note` 記一行，下一次 `turn` 就帶出來。時間由工具加上，日期依安靜時段的時區判斷，昨天的行前面標 `yesterday`。所有錶面共用一份，存在 `~/.config/wrist-assistant/facts.jsonl`，保留最近 200 件。沒有記到的事不算沒發生。
+
+記下的事如果還沒反映到手錶，從第一件起 2 分鐘後就是 `news_due`。要在同一輪說的事，先 `note`、再跑 `turn`、再送出：先跑 `turn` 才 `note` 會得到 `turn_changed`，先送出才 `note` 會多跑一輪。
 
 ## 每輪的用量
 
@@ -123,10 +180,10 @@ Muse 用一個單檔工具 `WristTools.py` 操作使用者的所有錶面。中�
 
 ## 造型
 
-`act` 的心情與每一段 `stages` 可以多帶一個 `look`，一個名稱同時決定背景、魚色和配件：`day`、`night`、`pool`、`vinyl`。各造型的使用時機寫在 `wrist_core.LOOKS`，由 `options.mood.look` 交給 Muse。
+`act` 的心情與每一段 `stages` 可以多帶一個 `look`，一個名稱同時決定背景、魚色和配件：`day`、`eve`、`night`、`pool`、`vinyl`。各造型的使用時機寫在 `wrist_core.LOOKS`，由 `options.mood.look` 交給 Muse。
 
 - 預設不帶。手錶依自己的時鐘換造型，時段寫在 `wrist_core.LOOK_HOURS`。
-- 造型和心情一起開始、一起結束，沒有另外的時長。短動作不能帶。
+- 造型和心情一起開始、一起結束，沒有另外的時長。短動作不能帶。多段表演只在第一段帶，現在合適的造型幾小時後不一定合適。
 - 帶造型要指得出它回應的是哪句對話或哪個回答。範本 JSON 不含 `look`，避免每段心情都換。
 - `watch.look` 只回報 Muse 自己選的造型。手錶自己換到哪裡，看 `watch.lastSeen`。
 
@@ -152,7 +209,19 @@ say 與 ask 可選填 `more`，最多 90 字，用來放一個畫面裝不下的
 
 ## 手錶產生的配對碼
 
+有核對碼時，工具用它確認中轉給的公鑰是這支手錶的。對不起來時：兌換當下就發現，`pair` 失敗、舊配對保留；之後才發現，這組配對視為失效（`pairing_expired`），還沒送出的內容不送。
+
 錶面可以自己產生六位碼，存成 `ownCode`，`pair/poll` 會一起送出。中轉回 409 代表這組碼已被占用，錶面要換一組。沒有 `ownCode` 時由中轉發碼。
+
+## 加密
+
+手錶有公鑰時，工具送出前先加密，讀回來時解開，指令和格式不變。`turn` 的 `watch.encrypted` 說明這組配對有沒有加密。
+
+- 密鑰存在該錶面資料夾的 `seal-*.json`，每組配對一個檔，只有工具讀寫。遺失就要重新配對。
+- 手錶第一次連線前還沒有公鑰。這時送出的訊息留在工具這邊，`say`、`ask` 會回 `next` 說明，`turn` 或 `hook` 看到手錶連過線就自動送出。中轉暫時出錯就下次再送，一小時內重新配對也會帶過去，超過就丟掉。
+- `requestId` 也換成看不出內容的代號。
+
+做法與限制見[端對端加密](interaction.md#端對端加密)。
 
 ## 錯誤
 
@@ -160,7 +229,7 @@ say 與 ask 可選填 `more`，最多 90 字，用來放一個畫面裝不下的
 
 | 欄位 | 內容 |
 |---|---|
-| `error` | 中轉的錯誤碼（例如 `message_waiting`、`question_frequency_limit`、`request_id_conflict`）；中轉沒給時為 `http_<狀態>`。本機錯誤為 `not_paired`（沒有任何錶面配對）、`invalid_input`、`invalid_input_json`、`network`、`unexpected` |
+| `error` | 中轉的錯誤碼（例如 `message_waiting`、`question_frequency_limit`、`request_id_conflict`）；中轉沒給時為 `http_<狀態>`。本機錯誤為 `not_paired`（沒有任何錶面配對）、`invalid_later`、`later_in_quiet_hours`、`invalid_input`、`invalid_input_json`、`network`、`unexpected` |
 | `status` | HTTP 狀態 |
 | `retryAfter` | 中轉要求等待的秒數 |
 | `detail` | 本機檢查的訊息 |

@@ -104,6 +104,14 @@ class Bench:
         assert self.tool('preview '+op, fields)['sent'] is False
         return self.tool(op, fields)['id']
 
+    def mood(self, name, turn):
+        offered = turn['options']['mood']
+        action = offered.get('own', offered)['json']['action'].split(': ')[1].split(', ')[0].strip('<>')
+        plan = dict(requestId='mood-{}-{}'.format(name, self.clock), action=action, duration=19800)
+        if self.tool('catalog')['independentExpression']:
+            plan['expression'] = 'sleepy'
+        self.send('act', plan)
+
     def put_on(self, name):
         """The user picks another face on the watch. Nobody tells Muse. The face gets what it needs."""
         self.watch(name)
@@ -112,13 +120,9 @@ class Bench:
         turn = self.tool('turn')
         if turn['why'] == 'mood_due':
             assert name+':'+turn['why'] in events, events
-            action = turn['options']['mood']['json']['action'].split(': ')[1].split(', ')[0].strip('<>')
-            plan = dict(requestId='first-'+name, action=action, duration=14400)
-            if self.tool('catalog')['independentExpression']:
-                plan['expression'] = 'sleepy'
-            self.send('act', plan)
+            self.mood(name, turn)
             turn = self.tool('turn')
-        if turn['why'] in ('message_due', 'reply_due'):
+        if turn['why'] in ('message_due', 'reply_due', 'news_due'):
             self.said.append('嗨 {} {}'.format(name, len(self.said)))
             self.watch(name, 'seen', self.send('say', dict(requestId='hello-'+name+str(self.clock), text=self.said[-1])))
             turn = self.tool('turn')
@@ -141,7 +145,9 @@ def main(roots):
 def check(b):
     new, label = b.new['name'], b.new['label']
     with urlopen(b.url['wink']+'/face.json') as answer:
-        b.file.write_text(assemble(dict(json.load(answer), url=b.url['wink'])))
+        # Relays that are down on purpose need no pause between two tries, and nobody else is up to be waited for.
+        b.file.write_text(assemble(dict(json.load(answer), url=b.url['wink'])).replace('RETRY_AFTER = 1 ', 'RETRY_AFTER = 0 ')
+                          .replace('HANDS_OFF = 120 ', 'HANDS_OFF = 0 '))
     # Nothing is paired: the tool says how, and the hook stays silent.
     unpaired = b.tool('turn', fail=True)
     assert unpaired['error'] == 'not_paired' and 'pair <face>' in unpaired['next'] and b.tool('hook') is None
@@ -299,6 +305,53 @@ def check(b):
     b.file.write_text(source)
     assert 'wink:check_due' in b.wake()
     print('watch away PASS')
+
+    # Muse says something, adds lines for later and falls asleep. The watch goes on alone. Once on each kind of relay.
+    for name in ('jolly', 'wink'):
+        _, turn = b.put_on(name)
+        b.mood(name, turn)  # A new one, so that only words are due below.
+        line = dict(turn['options']['say']['json']['later'][0], after=2700, text='天色變了')
+        if 'expression' in line:
+            line['expression'] = turn['watch']['shows']['expressions'][0]
+        night = b.send('say', dict(requestId='night-'+name, text='先這樣', later=[line, dict(line, after=9000, text='太晚了')]))
+        b.watch(name, 'seen', night)
+        assert b.tool('hook') is None, 'Muse has just spoken'
+        for _ in range(10):
+            b.clock += 300
+            b.watch(name)
+        # Awake again, it hears that it has not spoken itself, and what the watch showed meanwhile. When someone else
+        # looks first, such as the schedule that woke the computer, the hook gives them two minutes.
+        b.file.write_text(source.replace('HANDS_OFF = 0 ', 'HANDS_OFF = 120 '))
+        turn = b.tool('turn')
+        assert b.tool('hook') is None
+        keys[name].with_name('looked').write_text(str(int(time.time())-121))
+        assert name+':message_due' in b.wake()
+        b.file.write_text(source)
+        assert turn['why'] == 'message_due' and turn['watch']['lastMessage']['prepared'] == night, turn['watch']
+        assert any(step.startswith('While you slept') for step in turn['steps']), turn['steps']
+        assert any('天色變了 (prepared) ' in line for day in turn['history']['days'].values() for line in day), turn['history']
+        assert b.tool('skip', dict(reason='剛說過'), True)['error'] == 'message_due'
+        # Two agents write from this turn. Once the first one has spoken, the second one has to look again.
+        first, second = (dict(requestId=who+name, text=text, turn=turn['options']['say']['json']['turn'])
+                         for who, text in (('awake-', '我醒了'), ('late-', '我也醒了')))
+        b.watch(name, 'seen', b.send('say', first))
+        assert b.tool('say', second, True)['error'] == 'turn_changed'
+        turn = b.tool('turn')
+        assert turn['next'] == 'ready'
+        b.watch(name, 'seen', b.send('say', dict(second, turn=turn['options']['say']['json']['turn'])))
+        # What it said replaced the lines from before. Something noted in a chat is worth another message, also while the
+        # chat goes on.
+        file.write_text(''.join(json.dumps(dict(at=b.clock+at, text=text))+'\n' for at, text in ((100, '剛跑完五公里'), (200, '腳不痠'))))
+        b.clock += 221
+        b.watch(name)
+        assert b.tool('turn')['why'] == 'news_due'
+        b.watch(name, 'seen', b.send('say', dict(requestId='news-'+name, text='五公里？')))
+        assert b.tool('turn')['next'] == 'ready'
+        for _ in range(20):
+            b.clock += 300
+            b.watch(name)
+        assert '太晚了' not in json.dumps(b.tool('history'), ensure_ascii=False)
+    print('asleep and awake PASS')
 
     # Quiet hours: nobody is asked and nobody is woken.
     b.watch('jolly')

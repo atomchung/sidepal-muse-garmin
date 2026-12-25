@@ -5,6 +5,8 @@ the packer, is the face this tool came with. The others are fetched from their r
 them, so a new face needs no new tool.
 """
 from http.client import HTTPException
+import contextlib
+import io
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -17,21 +19,24 @@ FETCH_LIMIT = 1 << 17
 REFRESH = 86400  # What a face can show is read again from its relay once a day.
 HOLD_ACTIVE = 900  # A face that was named by use or pair has this long to make its first visit.
 JUST_CHANGED = 900
-AWAY = 2700        # A watch that has not fetched for this long is off, so nothing new is made for it.
 DOWN = 1800        # The user hears about relays that have not answered for this long.
+HANDS_OFF = 120    # Whoever has just looked at the watch gets this long to act before the hook wakes another agent.
 FACT_LENGTH = 80   # Every turn carries the facts, so each is one short line.
 FACTS_SHOWN = 12
 FACTS_KEPT = 200
+JOKES_KEPT = 3
+ARC_LASTS = 172800  # Seconds for one story between Muse and the user.
 EVENING = 18       # Facts from yesterday count from this hour, so the first turn of a day knows how the last one ended.
 FACE_HINTS = {
-    'No face is paired here': 'Ask the user for the six digits on the watch and which face shows them, then run pair <face>.',
+    'No face is paired here': 'Ask the user to hold the watch face and scan its QR code, or to give you the six digits on it, and which face it is. Then run pair <face>.',
+    'The key of the watch does not fit its code': 'Nothing was sent and the old pairing stays. Compare the letters with the message of the user first. If they were right, tell the user that the code did not match the watch, and ask them to choose Pair again in the phone settings of the watch face and to scan the new code.',
     'Unknown face': 'Run faces for the names. A face that is not listed needs its relay address: run add <https address> first.',
     'This face already has another address': 'Tell the user. Only when they confirm that its relay moved, delete its file under ~/.config/wrist-assistant/faces.',
     'Read this watch face first': 'Run turn and write for the face it names. The user may have changed it.',
     'Handle the results in inbox first': 'Run ack <id> for each result, then run turn again.'}
 
 
-EXPIRED = 'Tell the user once, in the chat, that the face named before :pairing_expired needs a new pairing code. Run pair when they give it.'
+EXPIRED = 'Tell the user once, in the chat, that the face named before :pairing_expired needs a new pairing code. They hold the watch face for it, or choose Pair again in its phone settings when the watch offers none. Run pair when they give it.'
 UNREACHABLE = 'Tell the user once, in the chat, that the watch service has not answered for a while. The pairing is kept; nothing to do.'
 
 
@@ -106,27 +111,121 @@ def shared(url):
     return None if root.endswith('/') else root
 
 
+HELD_LIFE = 3600  # Seconds. As long as a message stays open at the relay.
+
+
 def face_client(entry):
     """What the toolkit needs to reach one face: its relay, its folder and what it can show."""
     ref = entry['ref']
     HOME = Path.home()/'.config'/FOLDERS.get(ref, 'wrist-'+ref.removesuffix('-main'))
     KEY = HOME/'agent'
 
+    def seal_file(token):
+        """What one pairing keeps for its encryption: private until the watch has called, then keys, and in held a
+        message that waits for them. Each pairing has its own file, so half a new pairing leaves the old one whole."""
+        return HOME/('seal-'+hashlib.sha256(token.encode()).hexdigest()[:16]+'.json')
+
+    def fits(seal, watch):
+        """Whether the relay names the key that the QR code of the watch stood for. Always so for digits alone."""
+        return 'print' not in seal or bool(watch) and hmac.compare_digest(print_of(watch), seal['print'])
+
+    def meet(path, seal, watch):
+        """The first key the relay names for the watch is the one that counts."""
+        if not fits(seal, watch):  # Someone put in another key, or left it out. No word goes this way, now or later.
+            for name in seal.keys()-{'held'}:  # What waits here goes with the next pairing.
+                del seal[name]
+            seal['refused'] = True
+            return write_file(path, json.dumps(seal))
+        private = seal.pop('private')
+        if watch:
+            seal['keys'] = agree(private, watch, public_of(private), watch)
+        write_file(path, json.dumps(seal))
+
+    def release(path, seal, send):
+        """Send what waited for the first call of the watch. It stays when the relay is in trouble."""
+        held = seal['held']
+        try:
+            send(held['path'], 'POST', held['body'])
+        except HTTPError as error:
+            error.close()
+            if error.code < 400 or error.code in (401, 408, 425, 429) or error.code >= 500:
+                return
+        except OFFLINE:
+            return
+        del seal['held']  # Sent, or refused for what it says, and then a new message is due.
+        write_file(path, json.dumps(seal))
+
     def call(path, method='GET', body=None, auth=True):
-        return request(entry['url']+'/v1/muse'+path, method, body, KEY.read_text().strip() if auth else None)
+        """Ask the relay. Words for the watch leave this process encrypted. Its key comes with its first call, so until
+        then a message waits here. A watch that calls without a key has a face from before the encryption."""
+        base = entry['url']+'/v1/muse'
+        if not auth:
+            return request(base+path, method, body)
+        token = KEY.read_text().strip()
+        kept = seal_file(token)
+        seal = stored(kept)
+
+        def closed():
+            """A refused pairing counts as expired: the user hears about it once and makes a new code."""
+            if 'refused' in seal:
+                raise HTTPError(base+path, 401, 'refused', None, io.BytesIO())
+        closed()
+
+        def send(path, method='GET', body=None):
+            sealed = seal_body(seal['keys'], body) if 'keys' in seal and body is not None else body
+            answer = request(base+path, method, sealed, token)
+            return open_answer(seal['keys'], answer) if 'keys' in seal else answer
+        words = method == 'POST' and bool({'later', *WORDS} & set(body or {}))
+        asks = path == '/interactions/express' and method == 'GET'
+        if 'private' in seal and (words or asks):
+            state = send('/interactions/express')
+            if state.get('watchCalled', True):  # A relay that does not say so passes no keys on either.
+                meet(kept, seal, state.get('watchKey'))
+                closed()
+            elif words:
+                seal['held'] = dict(path=path, body=body, at=int(time.time()))
+                write_file(kept, json.dumps(seal))
+                return dict(held=True)
+        if 'held' in seal and 'private' not in seal and asks:
+            release(kept, seal, send)
+        answer = send(path, method, body)
+        if words and seal.pop('held', None):  # The newer message takes its place.
+            write_file(kept, json.dumps(seal))
+        if 'held' in seal and path.startswith('/interactions/context'):
+            answer.update(busy=True, lastMessage=dict(id='held', at=seal['held']['at'], shown=False, open=True))
+        return answer
 
     def main(args):
-        """Redeem the six digits on standard input. The old credential stays until they work."""
+        """Redeem the code on standard input: the six digits, and after a scan the twelve letters for the key of the
+        watch. The old credential stays until it works."""
         require(args == ['pair'], 'Unknown operation')
-        code = sys.stdin.readline().strip().replace(' ', '')
-        require(re.fullmatch('[0-9]{6}', code), 'Give the six digits on standard input')
+        code = re.fullmatch('([0-9]{6})([A-Z2-7]{12})?', re.sub('[ -]', '', sys.stdin.readline().strip()).upper())
+        require(code, 'Give the six digits on standard input, with the twelve letters behind them if there are any')
         HOME.mkdir(parents=True, exist_ok=True, mode=0o700)
-        token = call('/link', 'POST', dict(code=code), False)['agentToken']
+        private = new_private()
+        linked = call('/link', 'POST', dict(code=code[1], key=public_of(private)), False)
+        token = linked['agentToken']
         require(re.fullmatch('[a-zA-Z0-9_-]{43}', token), 'Unexpected credential')
+        # What still waited when the digits ran out goes to the watch that comes now.
+        held = stored(seal_file(KEY.read_text().strip())).get('held') if KEY.is_file() else None
+        seal = dict(private=private)
+        if code[2]:
+            seal['print'] = code[2]
+        if held and time.time()-held['at'] < HELD_LIFE:
+            seal['held'] = held
+        kept = seal_file(token)
+        require(not linked.get('watchKey') or fits(seal, linked['watchKey']), 'The key of the watch does not fit its code')
+        write_file(kept, json.dumps(seal))
+        if linked.get('watchKey'):
+            meet(kept, seal, linked['watchKey'])
         write_file(KEY, token)
+        for path in HOME.glob('seal-*.json'):
+            if path != kept:
+                path.unlink()
         print(json.dumps(call('/interactions/context?conversationRef='+ref), ensure_ascii=False))
 
-    client = SimpleNamespace(BASE=entry['url']+'/v1/muse', HOME=HOME, KEY=KEY, REF=ref, call=call, main=main)
+    client = SimpleNamespace(BASE=entry['url']+'/v1/muse', HOME=HOME, KEY=KEY, REF=ref, call=call, main=main,
+                             encrypted=lambda: 'keys' in stored(seal_file(KEY.read_text().strip())))
     if entry.get('face'):
         client.FACE = entry['face']
     return client
@@ -236,6 +335,47 @@ def current_facts(where, now=None):
     return lines[-FACTS_SHOWN:]
 
 
+BOND_LIMITS = dict(joke=40, topic=40, next=80)
+BOND_NOTE = ('Yours and the user\'s, kept on this computer only. Optional field "bond" in say or ask: {"joke": "<up to 40 characters>"} keeps a joke that '
+             'the user has played along with; the latest three stay. {"arc": {"topic": "<up to 40>", "next": "<how it may go on, up to 80>"}} starts '
+             'a small story between you two out of something the user told you or picked, one at a time and for two days at most. Give arc with '
+             'every line that goes on with it, and {"arc": null} to end it. It also ends when the user sees a question of it and does not tap.')
+
+
+def check_bond(value):
+    """What one message adds to what Muse and the user share."""
+    def line(fields, name):
+        text = fields.get(name)
+        return isinstance(text, str) and text.isprintable() and 0 < len(text.strip()) <= BOND_LIMITS[name]
+    arc = value.get('arc') if isinstance(value, dict) else None
+    require(isinstance(value, dict) and value and not set(value)-{'joke', 'arc'} and ('joke' not in value or line(value, 'joke'))
+            and (arc is None or isinstance(arc, dict) and not set(arc)-{'topic', 'next'} and line(arc, 'topic')
+                 and ('next' not in arc or line(arc, 'next'))),
+            'bond takes {"joke": "..."} of up to 40 characters, {"arc": {"topic": "...", "next": "..."}} of up to 40 and 80, or {"arc": null}')
+    return value
+
+
+def shared_bond():
+    """The jokes and the story on file. A file that someone broke counts as none."""
+    bond = stored(ROOT/'bond.json')
+    jokes, arc = bond.get('jokes'), bond.get('arc')
+    whole = (isinstance(arc, dict) and isinstance(arc.get('topic'), str) and isinstance(arc.get('next', ''), str) and type(arc.get('since')) is int
+             and isinstance(arc.get('last'), list) and len(arc['last']) == 2 and all(isinstance(part, (str, type(None))) for part in arc['last']))
+    return dict(jokes=[j for j in jokes if isinstance(j, str)] if isinstance(jokes, list) else [], arc=arc if whole else None)
+
+
+def keep_bond(change, face, item):
+    """Remember what came with a message that went out. item is the message, on that face."""
+    bond, now = shared_bond(), int(time.time())
+    if 'joke' in change:
+        joke = change['joke'].strip()
+        bond['jokes'] = [*(j for j in bond['jokes'] if j != joke), joke][-JOKES_KEPT:]
+    if 'arc' in change:
+        old, arc = bond['arc'], change['arc']
+        bond['arc'] = arc and dict(arc, since=old['since'] if old and old['topic'] == arc['topic'] else now, last=[face, item])
+    write_file(ROOT/'bond.json', json.dumps(bond, ensure_ascii=False))
+
+
 def refresh(name, entry):
     """Pick up what a face learned since yesterday. A relay that does not answer changes nothing."""
     if entry.get('at', 0) < time.time()-REFRESH:
@@ -259,6 +399,7 @@ class Faces:
         for name, kit in self.kits.items():
             kit.client.elsewhere = lambda name=name: [row for other, k in self.kits.items() if other != name
                                                       for row in k.kept().values()]
+            kit.client.noted = lambda: [row['at'] for row in facts()]
         self.paired = [name for name, kit in self.kits.items() if kit.client.KEY.is_file()]
         self.state = stored(ROOT/'active.json')
         self.active = self.state.get('active') if self.state.get('active') in self.paired else None
@@ -360,10 +501,29 @@ class Faces:
         if op == 'turn' and current['next'] != 'wait':  # Nothing is written while waiting, so nothing is spent on it.
             kit = self.kits[self.active]
             current['today'] = current_facts(kit.zone(kit.load_settings().get('timezone', '+00:00')))
+            if current['next'] != 'process_results':
+                current['bond'] = self.bond()
         if op == 'turn' and current['faceChanged']:
             current['steps'] = ['The user has just changed the watch face from {from} to {to}. You are the same on both; go on from there.'.format(
                 **current['faceChanged'])]+current['steps']
         return current
+
+    def bond(self):
+        """What Muse and the user share. A story that is over is told once and then forgotten."""
+        bond = shared_bond()
+        arc = bond['arc']
+        if arc is None:
+            return dict(bond, how=BOND_NOTE)
+        face, item = arc['last']
+        row = self.kits[face].kept().get(item, {}) if face in self.kits else {}
+        left = arc['since']+ARC_LASTS-int(time.time())
+        ignored = row.get('choices') and row.get('shown') and 'answer' not in row and not row.get('open')
+        if left > 0 and not ignored:
+            told = {k: arc[k] for k in ('topic', 'next') if k in arc}
+            return dict(bond, arc=dict(told, hoursLeft=-(-left//3600)), how=BOND_NOTE)
+        write_file(ROOT/'bond.json', json.dumps(dict(bond, arc=None), ensure_ascii=False))
+        return dict(bond, arc=None, ended=dict(topic=arc['topic'], why='The user saw your last question about it and did not tap. Let it rest.'
+                                               if ignored else 'Two days are over. Let it rest.'), how=BOND_NOTE)
 
     def worn(self):
         """Whether the watch fetched lately. One that never did has as long, counted from its pairing."""
@@ -407,11 +567,11 @@ class Faces:
             self.missing.append(self.active)  # The next minute tries again.
         if self.changed():
             events.append(self.active+':on-'+str(self.state['since']))
-        return self.signal(events)
+        return self.signal(events, 0 <= self.kits[self.active].since_look() < HANDS_OFF)
 
-    def signal(self, events):
+    def signal(self, events, attended=False):
         """The events not signalled before, with what to do about each kind."""
-        fresh = self.kits[self.paired[0]].fresh_events(ROOT/'hook-signalled.json', sorted(events), self.missing)
+        fresh = self.kits[self.paired[0]].fresh_events(ROOT/'hook-signalled.json', sorted(events), self.missing, attended)
         steps = [text for ending, text in ((':pairing_expired', EXPIRED), ('relay:unreachable', UNREACHABLE))
                  if any(event.endswith(ending) for event in fresh)]
         if any(not event.endswith((':pairing_expired', 'relay:unreachable')) for event in fresh):
@@ -444,6 +604,13 @@ class Faces:
                     available={name: row['label'] for name, row in offered.items() if name not in self.entries})
 
 
+def part_bond(op, fields):
+    """A message without its bond, and the bond. It stays on this computer."""
+    if op not in ('say', 'ask') or not isinstance(fields, dict) or 'bond' not in fields:
+        return fields, None
+    return {k: v for k, v in fields.items() if k != 'bond'}, check_bond(fields['bond'])
+
+
 def route(args):
     require(args, 'Expected turn, hook, faces, pair, catalog, preview, history, note, skip, settings or a message')
     op, *rest = args
@@ -464,7 +631,7 @@ def route(args):
             paired = error.code != 401
         except OFFLINE:
             pass  # Unknown until the relay answers.
-        return dict(added=name, paired=paired, next='Run turn.' if paired else 'Run pair {} with the six digits on the watch.'.format(name))
+        return dict(added=name, paired=paired, next='Run turn.' if paired else 'Run pair {} with the code from the watch.'.format(name))
     if op == 'pair' and len(rest) == 1:
         return faces.pair(rest[0])
     require(faces.paired or op in ('catalog', 'preview'), 'No face is paired here')
@@ -497,19 +664,22 @@ def route(args):
     if op == 'history' and len(rest) <= 1:
         return kit.run(op, item=rest[0] if rest else None)
     if op == 'preview' and len(rest) == 1:
-        _, body = kit.build(rest[0], json.load(sys.stdin))
-        return dict(target=kit.run('catalog')['target'], sent=False, preview=body)
+        return kit.preview(rest[0], part_bond(rest[0], json.load(sys.stdin))[0])
     require(not rest and op in WRITE+('skip',), 'Unknown operation')
-    fields = json.load(sys.stdin)
+    fields, bond = part_bond(op, json.load(sys.stdin))
     if op in WRITE:
-        kit.build(op, fields)
+        kit.writes(op, fields)
     faces.look()
     require(faces.state.get('read') == faces.active, 'Read this watch face first')
     kit = faces.kits[faces.active]  # The visit just read may have changed the face.
     seen = faces.collect()
     require(not seen['inbox'], 'Handle the results in inbox first')
     require(op == 'skip' or seen['next'] in ('ready', 'perform', 'speak'), 'Run turn again before sending ('+str(seen.get('why'))+')')
-    return kit.run(op, fields)
+    sent = kit.run(op, fields)
+    if bond:
+        with contextlib.suppress(OSError):  # As with the journal, a failed write does not hide that the message went out.
+            keep_bond(bond, faces.active, sent['id'])
+    return sent
 
 
 if __name__ == '__main__':

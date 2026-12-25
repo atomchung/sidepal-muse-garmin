@@ -11,7 +11,7 @@
 // uses, and records drawing calls for tools/draw_face.py. It cannot show memory use, timing, missing
 // device functions or type errors: monkeyc and the simulator remain the final check.
 'use strict';
-const fs = require('fs'), vm = require('vm'), path = require('path');
+const fs = require('fs'), vm = require('vm'), path = require('path'), crypto = require('crypto');
 const acorn = require('internal/deps/acorn/acorn/dist/acorn');
 const ROOT = path.resolve(process.env.FACE_ROOT || path.join(__dirname, '..'));
 const FACE = JSON.parse(fs.readFileSync(path.join(ROOT, 'tools/core.json'), 'utf8'));
@@ -51,7 +51,7 @@ function convert(source) {
     }
     out.push(t);
   }
-  return { code: out.map(t => t === '=>' ? ':' : t === 'instanceof' ? ' instanceof ' : t).join('').replace(/\.length\(\)/g, '.size()')  .replace(/\bnew\s*\[([^\]]+)\]/g, 'new Array($1).fill(null)').replace(/(\w+) has:(\w+)/g, '("$2" in $1)')
+  return { code: out.map(t => t === '=>' ? ':' : t === 'instanceof' ? ' instanceof ' : t).join('').replace(/\]b\b/g, ']').replace(/\.length\(\)/g, '.size()')  .replace(/\bnew\s*\[([^\]]+)\]/g, 'new Array($1).fill(null)').replace(/(\w+) has:(\w+)/g, '("$2" in $1)')
     .replace(/\benum\s*\{([^}]*)\}/g, (_, names) => `var ${names.split(',').map((n, i) => `${n.trim()}=${i}`).join(',')};`), tests };
 }
 
@@ -199,7 +199,7 @@ class Dc {
   constructor(ops) { this.ops = ops; }
   getTextWidthInPixels(s, f) { return Math.round(textWidth(s, f)); }
 }
-for (const n of ['setColor', 'setPenWidth', 'setAntiAlias', 'clear', 'drawText', 'drawLine', 'drawArc', 'drawCircle', 'fillCircle', 'fillEllipse', 'fillPolygon',
+for (const n of ['setColor', 'setPenWidth', 'setAntiAlias', 'clear', 'drawText', 'drawLine', 'drawArc', 'drawCircle', 'fillCircle', 'fillEllipse', 'drawEllipse', 'fillPolygon',
   'fillRectangle', 'fillRoundedRectangle', 'drawRoundedRectangle', 'drawBitmap', 'setClip', 'clearClip']) {
   Dc.prototype[n] = function (...a) {
     if (a.some(v => v === undefined || Number.isNaN(v))) throw new Error(`${n} got a missing number: ${a}`);
@@ -210,7 +210,7 @@ for (const n of ['setColor', 'setPenWidth', 'setAntiAlias', 'clear', 'drawText',
 Dc.prototype.drawBitmap2 = function (x, y, b, o) {
   if (typeof b === 'string' && !bitmaps[b].full) throw new Error(`drawBitmap2 got ${b}, which has a reduced palette`);
   const art = typeof b === 'string' ? b : { width: b.getWidth(), height: b.getHeight(), ops: copy(b.ops) };
-  this.ops.push(['drawBitmap2', x, y, art, o.transform ? o.transform.scale : 1, o.tintColor ?? null, o.filterMode === G.Graphics.FILTER_MODE_POINT]);
+  this.ops.push(['drawBitmap2', x, y, art, o.transform ? o.transform.scale : 1, o.tintColor ?? null, o.filterMode === G.Graphics.FILTER_MODE_POINT, o.transform && o.transform.m || null, o.bitmapX === undefined ? null : [o.bitmapX, o.bitmapY, o.bitmapWidth, o.bitmapHeight]]);
 };
 
 const G = {
@@ -256,7 +256,26 @@ G.Background = {
   },
 };
 G.Communications = { REQUEST_CONTENT_TYPE_JSON: 1, HTTP_REQUEST_METHOD_GET: 1, HTTP_REQUEST_METHOD_PUT: 2, HTTP_REQUEST_METHOD_POST: 3, HTTP_RESPONSE_CONTENT_TYPE_JSON: 0, makeWebRequest(...a) { state.requests.push(a.slice(0, 2)); } };
-G.Cryptography = { randomBytes: n => Array.from({ length: n }, () => random() >> 16 & 255) };
+// Bytes are plain arrays here. Garmin keeps the lowest byte of a number first, in keys and in the secret they share.
+const turned = bytes => { const out = []; for (let i = 0; i < bytes.length; i += 32) out.push(...[...bytes.slice(i, i + 32)].reverse()); return out; };
+const keyOf = bytes => ({ getBytes: () => [...bytes] });
+const curve = secret => { const e = crypto.createECDH('prime256v1'); if (secret) e.setPrivateKey(Buffer.from(turned(secret))); else e.generateKeys(); return e; };
+G.Cryptography = {
+  randomBytes: n => Array.from({ length: n }, () => random() >> 16 & 255),
+  HASH_SHA256: 1, CIPHER_AES256: 1, MODE_CBC: 1, KEY_PAIR_ELLIPTIC_CURVE_SECP256R1: 1, KEY_AGREEMENT_ECDH: 0,
+  createPublicKey: (_, bytes) => keyOf(bytes),
+  KeyPair: class { constructor(o) { this.e = curve(o.privateKey); }
+    getPrivateKey() { return keyOf(turned([...Buffer.concat([Buffer.alloc(32), this.e.getPrivateKey()]).subarray(-32)])); }
+    getPublicKey() { return keyOf(turned([...this.e.getPublicKey().subarray(1)])); } },
+  KeyAgreement: class { constructor(o) { this.e = curve(o.privateKey.getBytes()); }
+    addKey(k) { this.other = Buffer.from([4, ...turned(k.getBytes())]); } generateSecret() { return turned([...this.e.computeSecret(this.other)]); } },
+  HashBasedMessageAuthenticationCode: class { constructor(o) { this.h = crypto.createHmac('sha256', Buffer.from(o.key)); }
+    update(b) { this.h.update(Buffer.from(b)); } digest() { return [...this.h.digest()]; } },
+  Cipher: class { constructor(o) { this.o = o; }
+    decrypt(b) { const d = crypto.createDecipheriv('aes-256-cbc', Buffer.from(this.o.key), Buffer.from(this.o.iv)).setAutoPadding(false); return [...d.update(Buffer.from(b)), ...d.final()]; } },
+};
+G.StringUtil = { REPRESENTATION_BYTE_ARRAY: 'bytes', REPRESENTATION_STRING_BASE64: 'base64', REPRESENTATION_STRING_PLAIN_TEXT: 'utf8', CHAR_ENCODING_UTF8: 0,
+  convertEncodedString(v, o) { const raw = o.fromRepresentation === 'bytes' ? Buffer.from(v) : Buffer.from(v, o.fromRepresentation); return o.toRepresentation === 'bytes' ? [...raw] : raw.toString(o.toRepresentation); } };
 const random = () => state.seed = (state.seed * 1103515245 + 12345) & 0x7fffffff;
 const math = Object.create(Math); math.rand = () => random() >> 8; math.srand = n => { state.seed = n & 0x7fffffff; };
 G.ActivityMonitor = { getInfo: () => ({ steps: state.steps ?? 0, stepGoal: 10000 }), getHeartRateHistory: () => ({ next: () => ({ heartRate: 80 }) }) };
@@ -289,7 +308,7 @@ G.Graphics = {
   getVectorFont: o => o.font ? `${o.font.split(':')[0]}:${Math.round(o.font.split(':')[1] * o.scale)}` : `condensed:${o.size}`, FONT_XTINY: ['eng', 'fre'].includes(LANG) ? 'regular:35' : 'cjk:43', FONT_TINY: 'regular:44',
   FONT_SMALL: ['eng', 'fre'].includes(LANG) ? 'regular:49' : 'cjk:49', FONT_MEDIUM: 'regular:55', FONT_LARGE: 'regular:61', FONT_NUMBER_MILD: 'regular:75', FONT_NUMBER_MEDIUM: 'regular:100', FONT_NUMBER_HOT: 'regular:120',
   COLOR_TRANSPARENT: -1, ARC_COUNTER_CLOCKWISE: 0, ARC_CLOCKWISE: 1, TEXT_JUSTIFY_RIGHT: 0, TEXT_JUSTIFY_CENTER: 1, TEXT_JUSTIFY_LEFT: 2, TEXT_JUSTIFY_VCENTER: 4, FILTER_MODE_BILINEAR: 1, FILTER_MODE_POINT: 0,
-  AffineTransform: class { setToScale(x) { this.scale = x; } },
+  AffineTransform: class { setToScale(x) { this.scale = x; this.m = null; } setMatrix(m) { this.m = [...m]; } },
   // What is drawn on one shows where it is drawn. Asking for its Dc again starts over.
   createBufferedBitmap: ({ width, height }) => {
     const ops = [];
@@ -337,8 +356,8 @@ const testFiles = () => fs.readdirSync(folder('tests')).filter(n => n.endsWith('
 const reset = () => { Object.assign(state, { storage: {}, properties: {}, last: null, next: null, seed: 7, requests: [], power: 1, timers: new Set() }); clock.ms = 5000; defaults(); };
 
 // What a face may write itself. The first take the place of an empty one in Wrist Core, the others go on with it.
-const OPEN = ['zone', 'hitChoice', 'hitMore', 'hitWords', 'metricAt', 'newPerformance', 'react', 'footerPress', 'onChosen',
-  'finishLine', 'busy', 'onMoment', 'pageRows', 'shownLook', 'awake', 'asleep', 'resetReaction', 'presentCue', 'resolve', 'holds'];
+const OPEN = ['zone', 'hitChoice', 'hitMore', 'hitWords', 'metricAt', 'newPerformance', 'react', 'comeTo', 'footerPress', 'onChosen',
+  'finishLine', 'busy', 'onMoment', 'pairPage', 'pageRows', 'shownLook', 'awake', 'asleep', 'resetReaction', 'presentCue', 'resolve', 'holds'];
 const GOES_ON = ['initialize', 'onShow', 'applySettings', 'pairingHint'];
 
 // What only a real watch would show: it ends a face that starts a timer while saving power, and a timer that
@@ -520,7 +539,7 @@ function draw(target) {
     if (scene.look && v.look) v.look.pick = () => v.look.wear(scene.look); // otherwise the clock decides
     v.onLayout(new Dc([]));
     v.onShow();
-    const advance = ms => { let ops; for (let t = 0; t < ms; t += 125) { pass(125); ops = []; v.onUpdate(new Dc(ops)); } return ops; };
+    const advance = (ms, by = 125) => { let ops; for (let t = 0; t < ms; t += by) { pass(by); ops = []; v.onUpdate(new Dc(ops)); } return ops; };
     advance(500);
     if (scene.run) new Function('v', 'advance', 'press', 'hold', scene.run)(v, advance, (x, y) => v.press(x, y), name => v.press(...spot(name)));
     shots.push({ name: scene.name, ops: advance(scene.wait || 1500) });
