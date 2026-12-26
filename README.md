@@ -13,7 +13,7 @@ Let Meta Muse live on your Garmin watch face: it acts, talks and asks you things
 ## 開始
 
 1. 把手錶的錶面換成 Sidepal，長按金魚的泡泡，手錶會顯示 QR Code，10 分鐘內有效。
-2. 用手機相機掃描，在打開的頁面按「複製並打開 Muse」，貼上並送出。
+2. 用手機相機掃描，在打開的頁面按「複製並打開 Muse」，貼上並送出。若頁面提供多種安裝方式，先選下載端對端加密版。
 3. 手機放在手錶附近，幾分鐘內金魚會說「配對好了！」。
 
 不能掃描時，再長按一次手錶，把六位數字輸入 `paceandstaystrong.com/pair`。

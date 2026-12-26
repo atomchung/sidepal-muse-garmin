@@ -446,6 +446,165 @@ def read_visit(query, face, now):
     return told
 
 
+# The downloaded assistant and the relay use the same decision and message format.
+NOTE_LIMIT, SUMMARY_LIMIT, ARC_SECONDS = 240, 360, 48*3600
+
+
+def turn_key(ref, state, results):
+    """An answer or another writer changes the draft. A note, clock tick or display does not."""
+    import hashlib
+    import json
+    last = state.get('lastMessage') or {}
+    answers = sorted((row['id'], row['answer']['label']) for row in results if row.get('answer'))
+    changes = [ref, last.get('prepared') or last.get('id'), state.get('lastAnsweredAt'), answers]
+    return hashlib.sha256(json.dumps(changes).encode()).hexdigest()[:20]
+
+
+def live_bond(bond, row, now):
+    """Project an ended story out of a read. Persist this only with the next write."""
+    arc = bond.get('arc')
+    if not arc:
+        return bond
+    ignored = row.get('choices') and row.get('shown') and 'answer' not in row and not row.get('open')
+    dropped = arc.get('out') and row.get('answer') == arc['out']
+    if ignored or dropped or now >= arc['since'] + ARC_SECONDS:
+        return dict(bond, arc=None)
+    return bond
+
+
+def changed_bond(bond, change, face, item, now):
+    result = dict(bond)
+    if 'joke' in change:
+        joke = change['joke'].strip()
+        result['jokes'] = [*(j for j in bond.get('jokes', ()) if j != joke), joke][-3:]
+    if 'arc' in change:
+        old, arc = bond.get('arc'), change['arc']
+        since = old['since'] if old and arc and old['topic'] == arc['topic'] else now
+        result['arc'] = arc and dict(arc, since=since, last=[face, item])
+    return result
+
+
+def companion_turn(ref, seen, rows, journal, facts, bond, where, timezone, outcome):
+    """Only facts needed to decide this turn. Rows are oldest first, pending answers stay separate."""
+    from datetime import datetime, timedelta
+    state, results = seen['state'], seen['results']
+    now = state['now']
+    local = lambda at: datetime.fromtimestamp(at, where)
+    clock = local(now)
+    hush = bool(seen['quiet'] and seen['quiet']['active'])
+    inbox = [dict(question=r.get('text'), status=r['status'],
+                  **({'answer': {k: r['answer'][k] for k in ('label','plannedReply','plannedReaction') if k in r['answer']}}
+                     if r.get('answer') else {})) for r in results]
+    press = None if hush else greeting_offer(state, [])
+    if press:
+        press = {k: press[k] for k in ('requestId', 'minutesAgo')}
+    # Play is an invitation. An answer, new fact or the regular speech deadline still takes precedence.
+    due = None if hush else ('reply' if any(r.get('answer') for r in results) else message_due(state))
+    mood = not hush and seen['required'] == 'mood'
+    if press:
+        press['canGesture'] = not (due or mood or (state.get('lastMessage') or {}).get('open'))
+    since = (clock-timedelta(days=1)).replace(hour=18, minute=0, second=0, microsecond=0).timestamp()
+    today = [r for r in facts if since <= r['at'] <= now]
+    summary = next((r['text'] for r in reversed(today) if r.get('summary') and local(r['at']).date() == clock.date()), None)
+    def line(row):
+        return ' '.join(filter(None, (local(row['at']).strftime('%m-%d %H:%M'), row['text'],
+                                     '['+'/'.join(row['choices'])+']' if row.get('choices') else '',
+                                     '(prepared)' if row.get('prepared') else '', outcome(row))))
+    pending = {r['id'] for r in results}
+    history = [line(r) for r in rows[-12:] if r.get('id') not in pending]
+    notes = dict(summary=summary, today=[line(r) for r in today if not r.get('summary')][-12:], jokes=bond.get('jokes', []))
+    # Keep whole facts, newest first in the budget. Never truncate answers.
+    while sum(map(len, notes['today'])) > 1350:
+        notes['today'].pop(0)
+    arc = bond.get('arc')
+    if arc:
+        notes['arc'] = dict(topic=arc['topic'], next=arc.get('next'), hoursLeft=-(-(arc['since']+ARC_SECONDS-now)//3600))
+    look, played = seen.get('look'), seen.get('played')
+    avoid = {k: [r[k] for r in journal if k in r and 'error' not in r][-3:] for k in ('vibe','expression')}
+    return dict(turn_id=turn_key(ref, state, results), local_time=clock.strftime('%Y-%m-%d %a %H:%M'), timezone=timezone,
+                quiet=seen['quiet'] and seen['quiet']['window'], quiet_now=hush,
+                next='wait' if hush else 'reply' if due == 'reply' else 'speak' if due else 'perform' if mood else 'optional',
+                required=due, mood_due=mood, waiting=waiting(state), inbox=inbox, greeting=press, notes=notes,
+                history=history, avoid=avoid, watch=dict(level=seen['level'], replies=seen['canBranch'], reactions=seen['canReact'],
+                    look=look and look.get('name'), mood={k:v for k,v in (seen.get('performance') or {}).items() if k in ('action','expression','look')},
+                    interactions=played and {k:played[k] for k in (*PLAYED,'saw') if k in played}))
+
+
+def choice_reactions(part, available):
+    """Keep authored gestures in option order. Give unassigned sides distinct offline moves."""
+    if not isinstance(part, dict) or not part.get('choices') or len(available) < 2:
+        return part
+    pair = part.get('reactions', [None, None])
+    if not isinstance(pair, list) or len(pair) != 2 or any(
+            g is not None and (not isinstance(g, str) or g not in available) for g in pair):
+        raise ValueError('invalid_reactions')
+    first, second = pair
+    if first is None:
+        first = next(g for g in available if g != second)
+    if second is None or second == first:
+        second = next(g for g in available if g != first)
+    return dict(part, reactions=[first, second])
+
+
+def watch_plan(fields, turn, can, face):
+    """Turn a single update into existing checked message/mood commands. No writes here."""
+    if fields.get('turn_id') != turn['turn_id']:
+        raise ValueError('turn_changed')
+    if turn['quiet_now']:
+        raise ValueError('quiet_hours')
+    if not re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9_:-]{0,63}', fields.get('requestId', '')):
+        raise ValueError('invalid_request_id')
+    greeting = turn.get('greeting')
+    if (greeting and fields['requestId'] != greeting['requestId']) or (
+            not greeting and re.fullmatch(r'greet-[0-9]+', fields['requestId'])):
+        raise ValueError('greeting_changed')
+    content = {k:v for k,v in fields.items() if k not in ('turn_id','note','summary','bond')}
+    speech = 'text' in content
+    if not speech and turn['required']:
+        raise ValueError('message_due')
+    if not set(content) & {'text','vibe','stages','action','expression','look','hold','duration'}:
+        raise ValueError('empty_update')
+    if speech and turn.get('watch', {}).get('reactions'):
+        available = available_gestures(face, can['actions'])
+        content = choice_reactions(content, available)
+        if isinstance(content.get('later'), list):
+            content['later'] = [choice_reactions(line, available) for line in content['later']]
+    # A brief gesture need not replace hours of existing mood or reset the speech clock.
+    if (greeting and not speech and not turn['mood_due'] and 'bond' not in fields
+            and set(content) & {'action','expression'} and not set(content)-{'requestId','action','expression'}):
+        if not greeting.get('canGesture', True):
+            raise ValueError('message_waiting')
+        return 'act', content, None
+    mood = {k:content.pop(k) for k in ('vibe','duration','stages','hold','look') if k in content}
+    if 'stages' in mood and ('vibe' in mood or 'duration' in mood):
+        raise ValueError('invalid_sequence')
+    filled = None
+    if 'stages' not in mood:
+        if not mood.get('vibe') and not mood.get('duration') and (turn['mood_due'] or mood or not speech):
+            ready = vibes(can, face)
+            if ready:
+                previous = turn['avoid']['vibe'][-1:]
+                filled = next((k for k in ('curious','focused','teasing',*ready) if k in ready and k not in previous), next(iter(ready)))
+                mood['vibe'] = filled
+            else:
+                filled = next(iter(can['actions']))
+                mood.update(action=filled, duration=VIBE_LASTS)
+        if mood:
+            for key in ('action', 'expression'):
+                # The first swim after a line must not reverse an explicit approach or retreat.
+                if key in content and (not speech or 'vibe' not in mood or key == 'action'):
+                    mood[key] = content[key]
+            if 'duration' in mood and 'vibe' not in mood:
+                mood.setdefault('action', next(iter(can['actions'])))
+    if not speech:
+        if set(content)-{'requestId','action','expression'} or 'bond' in fields or ('stages' in mood and len(content)>1):
+            raise ValueError('message_fields_require_text')
+        return 'act', dict(mood, requestId=content['requestId']), filled
+    if mood:
+        content['mood'] = mood
+    return 'ask' if 'choices' in content else 'say', content, filled
+
+
 """Words that only the assistant and the watch can read. The relay between them stores and forwards what it cannot open.
 
 Each side makes a P-256 key pair when they pair and hands over the public half through the relay. ECDH and HMAC-SHA256
@@ -657,7 +816,7 @@ def seal_body(keys, body):
     another one goes out. The name of a greeting comes from the relay and says nothing."""
     name = body.get('requestId', '')
     body = seal(keys, body, name)
-    if name and not name.startswith('greet-'):
+    if name and not (name.startswith('greet-') and name[6:].isascii() and name[6:].isdigit()):
         body = dict(body, requestId='r-'+hmac.digest(base64.b64decode(keys['start']), b'name\n'+name.encode(), 'sha256').hex()[:32])
     if 'later' in body:
         body['later'] = [seal(keys, line, name+'/'+str(n)) for n, line in enumerate(body['later'])]
@@ -716,7 +875,7 @@ def toolkit(client):
     RECENT = 8
     HISTORY = 60        # Messages in one turn, about two days. Every turn pays for them; history <day> reads the ones before.
     HINTS = {
-        'turn_changed': 'Since the turn that this message was written from, the user answered, or you said or noted something else, maybe in another chat, or this message did arrive. Run turn again and write from what it shows now.',
+        'turn_changed': 'Since the turn that this message was written from, the user answered, or you said something else, maybe in another chat, or this message did arrive. Run turn again and write from what it shows now.',
         'interaction_in_progress': 'A message is still open on the watch. Run turn and wait for its answer or expiry; do not resend.',
         'message_waiting': 'A message is still open on the watch, and a short cue without text would replace it. Use act with a duration, or send say or ask.',
         'request_id_conflict': 'This requestId was already used with other content. Resend the original content, or use a new requestId for a new message.',
@@ -867,9 +1026,9 @@ def toolkit(client):
                 (op,{k:v for k,v in fields.items() if k!='mood'})]
 
 
-    def writes(op, fields, can=None):
+    def writes(op, fields, can=None, quiet_at=None):
         """Everything one command sends, checked: operation, what Muse gave, route and body. can: what this watch can show."""
-        return [(name,part,*build(name,part,can)) for name,part in split(op,fields)]
+        return [(name,part,*build(name,part,can,quiet_at)) for name,part in split(op,fields)]
 
 
     def preview(op, fields):
@@ -878,7 +1037,7 @@ def toolkit(client):
         return dict(target=profile()['target'],sent=False,preview=body,**({'mood':mood[0][3]} if mood else {}))
 
 
-    def build(op, fields, can=None):
+    def build(op, fields, can=None, quiet_at=None):
         require(op in WRITE and isinstance(fields,dict),'Expected act, say or ask with JSON')
         require(not placeholders(fields),'Replace every <placeholder> from the template first')
         fields={k:v for k,v in fields.items() if k!='turn'}  # For this tool only. See moment().
@@ -914,7 +1073,7 @@ def toolkit(client):
         if 'later' in fields:
             check_later(fields['later'],limits,reply_limit,face)
             for line in fields['later']:  # Only this tool knows the quiet hours. The relay sends a line at its time.
-                quiet=quiet_status(int(time.time())+line['after'])
+                quiet=quiet_at(line['after']) if quiet_at else quiet_status(int(time.time())+line['after'])
                 require(not (quiet and quiet['active']),'later_in_quiet_hours')
         key=fields.get('requestId')
         require(isinstance(key,str) and re.fullmatch('[a-zA-Z0-9_:-]{1,80}',key),'Provide a stable requestId')
@@ -1180,12 +1339,12 @@ def toolkit(client):
 
 
     def moment(state):
-        """A short name for what Muse has said and noted and the user has answered so far. A message carries the one of the
+        """A short name for what Muse has said and the user has answered so far. A message carries the one of the
         turn that it was written from, so that an agent that took longer cannot put older words in the place of newer ones."""
         last=state.get('lastMessage') or {}
         # A line written ahead that goes out meanwhile changes nothing: it stands for the message that brought it.
         said=last.get('prepared') or last.get('id')
-        return hashlib.sha256(json.dumps([client.REF,said,state.get('lastAnsweredAt'),state['notes']]).encode()).hexdigest()[:6]
+        return hashlib.sha256(json.dumps([client.REF,said,state.get('lastAnsweredAt')]).encode()).hexdigest()[:6]
 
 
     def observe(margin=MOOD_AHEAD):
@@ -1193,7 +1352,11 @@ def toolkit(client):
         state=dict(read('context'),notes=getattr(client,'noted',list)())
         results=read('results')['results']
         info=client.call('/interactions/express')  # What the watch reported at its last sync.
-        quiet=quiet_status(state.get('now'))
+        return observed(state,results,info,quiet_status(state.get('now')),margin)
+
+
+    def observed(state,results,info,quiet,margin):
+        """What the answers of the relay mean for Muse. The relay itself uses it for a Muse without this tool."""
         hush=bool(quiet and quiet['active'])
         current=profile()
         required=None if hush else required_action(state,info.get('performance'),margin)
@@ -1504,11 +1667,15 @@ def toolkit(client):
         quiet=quiet_status(None)
         if quiet and quiet['active']:
             return []
-        seen=observe(MOOD_MARGIN)
+        return news(observe(MOOD_MARGIN),worn,since_look(),int(time.time())-paired_at())
+
+
+    def news(seen,worn,since_look,since_pair):
+        """The events in one observation. The last two are seconds since Muse looked at the watch and since it was paired."""
         keys=answered(seen['results'])
-        if seen['called'] is False and int(time.time())-paired_at()>=NO_CALL:
+        if seen['called'] is False and since_pair>=NO_CALL:
             keys.append('watch_silent')
-        if worn and since_look()>=CHECK_GAP:
+        if worn and since_look>=CHECK_GAP:
             keys.append('check_due')
         press=greeting_offer(seen['state'],[])  # A question that ran out does not hide it. That wakes nobody.
         if press:
@@ -1529,21 +1696,25 @@ def toolkit(client):
         """Events not signalled before. One that stays due is signalled again after REMIND_AFTER seconds,
         a check after CHECK_GAP. missing names the faces that did not answer: their earlier events stay known.
         While the watch is attended, whatever is due is left to whoever is up."""
-        now=int(time.time())
         try:
             old=json.loads(path.read_text())
         except (OSError, ValueError):
             old={}
-        old=old if isinstance(old,dict) else {}
+        fresh,known=unsaid(old if isinstance(old,dict) else {},events,int(time.time()),attended)
+        tmp=path.with_name(path.name+'.tmp')
+        kept={e:at for e,at in old.items() if e.split(':')[0] in missing} if isinstance(old,dict) else {}
+        tmp.write_text(json.dumps(dict(kept,**known)))
+        os.replace(tmp,path)
+        return fresh
+
+
+    def unsaid(old,events,now,attended=False):
+        """The events to signal now, and when each of the current ones was signalled last."""
         def again(event):
             gap=CHECK_GAP if event.split(':')[-1]=='check_due' else REMIND_AFTER
             return event.endswith('_due') and now-old[event]>=gap
         fresh=[e for e in events if (type(old.get(e)) is not int or again(e)) and not (attended and e.endswith('_due'))]
-        tmp=path.with_name(path.name+'.tmp')
-        kept={e:at for e,at in old.items() if e.split(':')[0] in missing}
-        tmp.write_text(json.dumps(dict(kept,**{e:now if e in fresh else old[e] for e in events if e in fresh or e in old})))
-        os.replace(tmp,path)
-        return fresh
+        return fresh,{e:now if e in fresh else old[e] for e in events if e in fresh or e in old}
 
 
     def hook():
@@ -1670,7 +1841,7 @@ def toolkit(client):
 
 
 
-    return SimpleNamespace(run=run, writes=writes, preview=preview, client=client, explain=explain, recent=recent, kept=kept, log_results=log_results, hook_events=hook_events, answered=answered, fresh_events=fresh_events, since_look=since_look, quiet_status=quiet_status, pair=pair, zone=zone, load_settings=load_settings)
+    return SimpleNamespace(run=run, writes=writes, preview=preview, client=client, explain=explain, recent=recent, kept=kept, log_results=log_results, hook_events=hook_events, answered=answered, fresh_events=fresh_events, moment=moment, looked=looked, outcome=outcome, messages=messages, since_look=since_look, quiet_status=quiet_status, pair=pair, zone=zone, load_settings=load_settings)
 
 
 HOME_ENTRY = json.loads('{"url": "https://sidepal.paceandstaystrong.com", "ref": "wink-main", "face": {"target": "Wink", "ref": "wink-main", "label": "金魚", "moods": true, "device": "fr57047mm", "text": 24, "choice": 5, "textWidthPx": 300, "choiceWidthPx": 88, "replies": true, "more": 90, "hold": 8, "expressions": ["grumpy", "surprised", "smile", "wink", "laugh", "sleepy", "eyeroll", "deadpan", "raise_brow", "suppress_laugh", "resigned", "blank", "melt", "play_dead", "peek_dead"], "actions": {"idle": "Swims around the lower half.", "dash": "Swims quick laps.", "approach": "Comes up close below the time.", "seek": "Bobs and blows bubbles.", "play": "Spins around.", "rest": "Sinks low and dozes.", "retreat": "Backs away and gets small.", "nuzzle": "Turns to the user, comes close, nuzzles and swims back. The expression shows afterwards.", "feed": "Eats a pellet. The expression shows afterwards."}, "looks": {"day": "Plain sea in daylight. The user has just got up, or you want to end an earlier look.", "eve": "Evening sea at sunset. The user winds down after the day, or tells you about a sunset or a walk home.", "night": "Night sea. The user says they are going to bed or taking a nap. Suits sleepy.", "pool": "Swimming pool, a yellow fish in a swim ring and sunglasses. The user is off or happy: work is done, a deadline is met, a weekend, a holiday, good news, after a workout they told you about.", "vinyl": "Spinning record, a cream fish with headphones. The user is busy concentrating, racing a deadline, listening to music or wants to be left alone. Suits deadpan, raise_brow, suppress_laugh or resigned. Not for anger."}, "lookHours": [[6, "day"], [17, "eve"], [19, "night"]], "sights": {"whale": "A whale glided past far behind; the character hid on the sea floor.", "school": "A school of small fish came through; the character swam along.", "crab": "A crab walked in, showed its claws and left; the character kept its distance.", "jelly": "A jellyfish rose and sank; the character watched it.", "bottle": "A message in a bottle drifted past; the character pushed it with its nose."}, "since": {"dash": 1, "nuzzle": 1, "feed": 1, "day": 1, "night": 1, "pool": 1, "vinyl": 1, "more": 1, "hold": 1, "melt": 2, "play_dead": 2, "peek_dead": 2, "eve": 2}, "gestures": {"greet": {"action": "approach", "expression": "smile"}, "tease": {"action": "seek", "expression": "suppress_laugh"}, "celebrate": {"action": "play", "expression": "laugh"}, "relax": {"action": "rest", "expression": "sleepy"}, "leave": {"action": "retreat", "expression": "eyeroll"}}}}')
@@ -1698,7 +1869,7 @@ HOLD_ACTIVE = 900  # A face that was named by use or pair has this long to make 
 JUST_CHANGED = 900
 DOWN = 1800        # The user hears about relays that have not answered for this long.
 HANDS_OFF = 120    # Whoever has just looked at the watch gets this long to act before the hook wakes another agent.
-FACT_LENGTH = 80   # Every turn carries the facts, so each is one short line.
+FACT_LENGTH = NOTE_LIMIT
 FACTS_SHOWN = 12
 FACTS_KEPT = 200
 JOKES_KEPT = 3
@@ -1854,6 +2025,9 @@ def face_client(entry):
 
         def send(path, method='GET', body=None):
             sealed = seal_body(seal['keys'], body) if 'keys' in seal and body is not None else body
+            # The first half of a combined greeting needs the same revision check as the line.
+            if path == '/interactions/express' and body and re.fullmatch(r'mood-greet-[0-9]+',body.get('requestId','')):
+                sealed = dict(sealed, requestId=body['requestId'])
             answer = request(base+path, method, sealed, token)
             return open_answer(seal['keys'], answer) if 'keys' in seal else answer
         words = method == 'POST' and bool({'later', *WORDS} & set(body or {}))
@@ -2051,13 +2225,7 @@ def shared_bond():
 
 def keep_bond(change, face, item):
     """Remember what came with a message that went out. item is the message, on that face."""
-    bond, now = shared_bond(), int(time.time())
-    if 'joke' in change:
-        joke = change['joke'].strip()
-        bond['jokes'] = [*(j for j in bond['jokes'] if j != joke), joke][-JOKES_KEPT:]
-    if 'arc' in change:
-        old, arc = bond['arc'], change['arc']
-        bond['arc'] = arc and dict(arc, since=old['since'] if old and old['topic'] == arc['topic'] else now, last=[face, item])
+    bond = changed_bond(shared_bond(), change, face, item, int(time.time()))
     write_file(ROOT/'bond.json', json.dumps(bond, ensure_ascii=False))
 
 
@@ -2084,7 +2252,7 @@ class Faces:
         for name, kit in self.kits.items():
             kit.client.elsewhere = lambda name=name: [row for other, k in self.kits.items() if other != name
                                                       for row in k.kept().values()]
-            kit.client.noted = lambda: [row['at'] for row in facts()]
+            kit.client.noted = lambda: [row['at'] for row in facts() if not row.get('shared') and not row.get('summary')]
         self.paired = [name for name, kit in self.kits.items() if kit.client.KEY.is_file()]
         self.state = stored(ROOT/'active.json')
         self.active = self.state.get('active') if self.state.get('active') in self.paired else None
@@ -2300,6 +2468,96 @@ def part_bond(op, fields):
     return {k: v for k, v in fields.items() if k != 'bond'}, check_bond(fields['bond'], fields.get('choices'))
 
 
+def finish_update(faces, path, receipt):
+    """Finish local work for an accepted write. Never send a second message to recover an ack."""
+    if 'pending' not in receipt:
+        return
+    if 'bond' in receipt:
+        write_file(ROOT/'bond.json', json.dumps(receipt['bond'], ensure_ascii=False))
+    entries = facts()
+    for item in entries:
+        if receipt['spoke'] and item['at'] <= receipt['at']:
+            item['shared'] = True
+    if not any(item.get('receipt') == receipt['digest'] for item in entries):
+        entries.extend(receipt['added'])
+    if entries:
+        write_file(ROOT/'facts.jsonl',''.join(json.dumps(r,ensure_ascii=False)+'\n' for r in entries[-FACTS_KEPT:]))
+    for owner, pending in receipt['pending'].items():
+        if owner not in faces.paired or receipt['owners'][owner] != pairing_id(faces.kits[owner]):
+            continue  # A new pairing must never receive acknowledgments from the previous one.
+        kit = faces.kits[owner]
+        kit.log_results(pending)
+        for row in pending:
+            kit.run('ack',item=row['id'])
+    write_file(path, json.dumps({k: receipt[k] for k in ('owner','digest','sent')}))
+
+
+def pairing_id(kit):
+    return hashlib.sha256(kit.client.KEY.read_bytes()).hexdigest()
+
+
+def compact(faces, fields=None):
+    """One observation across paired faces. Only confirm results after the write succeeds."""
+    path = ROOT/'last-update.json'
+    receipt = stored(path)
+    owners = {name: pairing_id(faces.kits[name]) for name in faces.paired}
+    if receipt.get('owner') in owners.values():
+        finish_update(faces, path, receipt)
+    if fields is not None:
+        require(isinstance(fields, dict), 'Expected one update object')
+        signature = hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
+        if receipt.get('digest') == signature and receipt.get('owner') in owners.values():
+            return receipt['sent']
+    faces.look()
+    name = faces.active
+    if fields is None and refresh(name, faces.entries[name]):
+        faces = Faces()
+        faces.look()
+        name = faces.active
+    kit = faces.kits[name]
+    seen = kit.run('observe')
+    received = dict(faces.rows, **{name: seen['results']})
+    seen['results'] = [r for rows in received.values() for r in rows]
+    rows = sorted(kit.messages()+kit.client.elsewhere(), key=lambda r:r['at'])
+    now = seen['state']['now']
+    original = shared_bond()
+    arc = original.get('arc')
+    last = next((r for r in rows if arc and r['id'] == arc['last'][1]), {})
+    bond = live_bond(original, last, now)
+    tz = kit.load_settings().get('timezone', '+00:00')
+    turn = companion_turn(kit.client.REF, seen, rows, kit.recent(0), facts(), bond, kit.zone(tz), tz, kit.outcome)
+    face = face_of(kit.client)
+    can = abilities(seen['level'], face)
+    if fields is None:
+        kit.looked()
+        if len(faces.paired) > 1:
+            turn.update(active=name, faceChanged=faces.changed(), expired=faces.expired, unavailable=faces.missing)
+        turn['supports'] = dict(text=face['text'], choice=face['choice'], expressions=can['expressions'],
+                                actions=list(can['actions']), vibes=list(vibes(can, face)), looks=list(can['looks']),
+                                reactions=list(face.get('gestures', {})) if seen['canReact'] else [])
+        return turn
+    change = check_bond(fields['bond'], fields.get('choices')) if 'bond' in fields else {}
+    for key, limit in [('note',NOTE_LIMIT), ('summary',SUMMARY_LIMIT)]:
+        if key in fields:
+            require(isinstance(fields[key], str) and fields[key].strip() and len(fields[key]) <= limit, 'Invalid '+key)
+    op, command, filled = watch_plan(fields, turn, can, face)
+    if op in ('say','ask'):
+        command['turn'] = kit.moment(seen['state'])
+    sent = kit.run(op, command)
+    if filled:
+        sent['default_mood'] = filled
+    sent.setdefault('next','done')
+    receipt = dict(owner=owners[name], owners=owners, digest=signature, sent=sent, at=now, spoke='text' in fields,
+                   pending={k:v for k,v in received.items() if v},
+                   added=[dict(at=now,text=fields[k],summary=k=='summary',shared=True,receipt=signature)
+                          for k in ('note','summary') if k in fields])
+    if bond != original or change:
+        receipt['bond'] = changed_bond(bond, change, name, sent.get('id'), now)
+    write_file(path, json.dumps(receipt))
+    finish_update(faces, path, receipt)
+    return sent
+
+
 def route(args):
     require(args, 'Expected turn, hook, faces, pair, catalog, preview, history, note, skip, settings or a message')
     op, *rest = args
@@ -2324,6 +2582,10 @@ def route(args):
     if op == 'pair' and len(rest) == 1:
         return faces.pair(rest[0])
     require(faces.paired or op in ('catalog', 'preview'), 'No face is paired here')
+    if op == 'turn' and rest == ['compact']:
+        return compact(faces)
+    if op == 'update_watch' and not rest:
+        return compact(faces, json.load(sys.stdin))
     if op == 'settings' and rest in ([], ['set']):
         kits = [faces.kits[name] for name in faces.paired]
         if not rest:
@@ -2349,7 +2611,12 @@ def route(args):
     name = faces.active or name_of(HOME_ENTRY)
     kit = faces.kits[name]
     if op == 'catalog' and not rest:
-        return kit.run(op)
+        catalog = kit.run(op)
+        catalog.update(tools=['turn compact','update_watch','history','note','settings','hook'],
+                       update_watch=dict(required=['turn_id','requestId'], text=['text','choices','replies','reactions','more','later'],
+                                         mood=['vibe','duration','look','hold','action','expression','stages'],
+                                         note=NOTE_LIMIT, summary=SUMMARY_LIMIT, bond=BOND_NOTE))
+        return catalog
     if op == 'history' and len(rest) <= 1:
         return kit.run(op, item=rest[0] if rest else None)
     if op == 'preview' and len(rest) == 1:

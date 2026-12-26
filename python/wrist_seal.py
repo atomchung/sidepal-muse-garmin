@@ -210,7 +210,7 @@ def seal_body(keys, body):
     another one goes out. The name of a greeting comes from the relay and says nothing."""
     name = body.get('requestId', '')
     body = seal(keys, body, name)
-    if name and not name.startswith('greet-'):
+    if name and not (name.startswith('greet-') and name[6:].isascii() and name[6:].isdigit()):
         body = dict(body, requestId='r-'+hmac.digest(base64.b64decode(keys['start']), b'name\n'+name.encode(), 'sha256').hex()[:32])
     if 'later' in body:
         body['later'] = [seal(keys, line, name+'/'+str(n)) for n, line in enumerate(body['later'])]
