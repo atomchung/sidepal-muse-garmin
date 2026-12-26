@@ -1,6 +1,0 @@
-<properties>
-  <!-- Every character face has these. A face installed without the store cannot offer them on the phone. -->
-  <property id="winkSync" type="boolean">true</property>
-  <property id="winkGreet" type="boolean">true</property>
-  <property id="winkPairAgain" type="boolean">false</property>
-</properties>

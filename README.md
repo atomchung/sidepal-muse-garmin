@@ -4,12 +4,11 @@ Let Meta Muse live on your Garmin watch face: it acts, talks and asks you things
 
 ## 這是什麼
 
-讓 Meta Muse 住進 Garmin 錶面。它會用角色演出心情、說話、問問題，你在手錶上長按回答。第一款錶面是金魚，還在私人 Beta，尚未在 Connect IQ 商店公開。非官方專案，與 Meta、Garmin 無關。
+讓 Meta Muse 住進 Garmin 錶面上的金魚。牠會演出心情、說話、問問題，你在手錶上長按回答。非官方作品，與 Meta、Garmin 無關。
 
 ## 給誰用
 
-- **戴錶的人**：用手機掃手錶上的 QR Code，把頁面給的訊息貼給你的 Muse，它會照 [SKILL.md](SKILL.md) 安裝並配對。
-- **做錶面的人**：從 [接入新錶面](docs/new-face.md) 開始。
+戴著 Sidepal 錶面、也用 Muse 的人。
 
 ## 開始
 
@@ -17,63 +16,27 @@ Let Meta Muse live on your Garmin watch face: it acts, talks and asks you things
 2. 用手機相機掃描，在打開的頁面按「複製並打開 Muse」，貼上並送出。
 3. 手機放在手錶附近，幾分鐘內金魚會說「配對好了！」。
 
-不能掃描時，再長按一次手錶，把六位數字輸入 `paceandstaystrong.com/pair`。也可以自己把這段貼給 Muse，它會再問你六位數字：
+不能掃描時，再長按一次手錶，把六位數字輸入 `paceandstaystrong.com/pair`。
 
-```text
-請用 Git 下載 Sidepal，照裡面的 SKILL.md 和我的 Garmin 手錶配對，並設定排程，讓你能在手錶上跟我說話。需要手錶上的六位數字時再問我。 https://github.com/atomchung/sidepal-muse-garmin
-```
+Muse 第一次連 GitHub 和 Sidepal 時會各問一次，選「這個網站一律允許」。
 
-Muse 第一次連 GitHub 和 Sidepal 的中轉服務時會各問一次，選「這個網站一律允許」。訊息經過中轉服務傳到手錶，錶面不會把心率、步數等健康資料傳給 Muse。
+## 訊息怎麼加密
+
+Muse 在送出前就把訊息加密，只有你的 Muse 和手錶解得開，我們的伺服器只負責轉送。加密的程式公開在這裡，可以自己檢查：
+
+- `python/wrist_seal.py`：Muse 這一端。`scripts/sidepal.py` 裡執行的是同一份。
+- `watch/Seal.mc`：手錶這一端。
+
+伺服器仍看得到連線時間、金魚的表情和動作，以及你選了第幾個答案。手錶不會把心率、步數等健康資料傳給 Muse。見[隱私說明](https://paceandstaystrong.com/privacy.html#sidepal-privacy)。
 
 ## 內容
 
 | 路徑 | 內容 |
 |---|---|
-| `SKILL.md` | 給 Muse 的安裝與每輪說明 |
-| `scripts/sidepal.py` | Muse 執行的單檔工具，由 `python/` 打包產生，不要手改 |
-| `python/` | `wrist_core.py` 決策規則、`wrist_tools.py` 單款錶面的指令、`wrist_faces.py` 多款錶面與自動切換、`wrist_seal.py` 加密、`wrist_pack.py` 打包成單檔、測試 |
-| `watch/` | `WristController.mc`、`WristInteraction.mc`、`Sync.mc`、`Seal.mc`、`tests/` |
-| `relay/` | 新錶面共用的 Cloudflare Worker 中轉、產生設定的 `build.py`、與 Python 中轉逐一比對的 `test.py` |
-| `assistant/` | 三款錶面一起的往返測試與範例錶面 |
-| `docs/` | 接入新錶面（`new-face.md`）、角色表情規範（`expression-spec.md`）、工具指令（`tools.md`）、整合說明（`integration.md`） |
-
-## 錶面怎麼同步
-
-每個錶面有自己的同步腳本與 lock 檔：Wink 在 `tools/sync_core.py`、`tools/core.lock.json`，Jolly 在 `wrist/sync_core.py`、`wrist/core.lock.json`。核心提交後，在錶面執行：
-
-```sh
-python3 -B <同步腳本> --repo ../wrist-core --revision <commit>
-```
-
-再跑該錶面的驗收。不帶參數執行同步腳本只檢查副本有沒有漂移。
-
-`watch/Sync.mc` 的服務網址是佔位 `https://wrist.invalid/v1/muse/watch/`。同步腳本在複製時換成該錶面的端點與設定鍵：Wink 換回自己的中轉網址，Jolly 改成 `Config.mc` 的 `BASE_URL`。
-
-## 給 Muse 的工具
-
-`scripts/sidepal.py` 一份就能操作使用者的每款錶面，並自己判斷目前戴哪款。它內建金魚，其他錶面從中轉讀取。指令見 [docs/tools.md](docs/tools.md)。改了 `python/` 或金魚的能力後重新產生：
-
-```sh
-python3 -B python/wrist_pack.py scripts/sidepal.py https://sidepal.paceandstaystrong.com
-```
-
-這裡沒有錶面原始碼與角色圖，所以多錶面往返測試要有錶面的程式碼才能跑；單元測試可以單獨執行。
-
-## 驗收
-
-需要 Python 3.11 以上，不用安裝套件：
-
-```sh
-python3 -B -m unittest discover -s python
-```
-
-多錶面往返測試要有兩款以上錶面的程式碼，見 [assistant/README.md](assistant/README.md)：
-
-```sh
-python3 -B assistant/sample_face.py ../pacepal-wink private/test/sample
-python3 -B assistant/test.py ../pacepal-wink ../musewrist/cloudflare private/test/sample
-```
+| `SKILL.md` | 給 Muse 的安裝與使用說明 |
+| `scripts/sidepal.py` | Muse 執行的工具，需要 Python 3.11 以上，不用安裝套件 |
+| `python/wrist_seal.py`、`watch/Seal.mc` | 加密的程式 |
 
 ## 授權
 
-程式碼與文件採 [MIT](LICENSE)。錶面與角色圖不在本 repo，也不在授權範圍內。
+保留所有權利。你可以下載來連接自己的 Muse 和手錶，也可以閱讀加密的程式，見 [LICENSE](LICENSE)。
