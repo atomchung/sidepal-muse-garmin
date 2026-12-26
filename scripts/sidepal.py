@@ -492,9 +492,20 @@ def companion_turn(ref, seen, rows, journal, facts, bond, where, timezone, outco
     local = lambda at: datetime.fromtimestamp(at, where)
     clock = local(now)
     hush = bool(seen['quiet'] and seen['quiet']['active'])
-    inbox = [dict(question=r.get('text'), status=r['status'],
-                  **({'answer': {k: r['answer'][k] for k in ('label','plannedReply','plannedReaction') if k in r['answer']}}
-                     if r.get('answer') else {})) for r in results]
+    pending = {r['id'] for r in results}
+    sent = {r['id']: r['at'] for r in rows if r.get('id') in pending} if pending else {}
+    inbox = []
+    for result in results:
+        item = dict(question=result.get('text'), status=result['status'])
+        if result['id'] in sent:
+            item['question_sent_at'] = local(sent[result['id']]).strftime('%Y-%m-%d %H:%M')
+        answer = result.get('answer')
+        if answer:
+            item['answer'] = {k: answer[k] for k in ('label','plannedReply','plannedReaction') if k in answer}
+            # An offline watch can deliver an answer hours after the press.
+            if answer.get('answeredAt') is not None:
+                item['answer']['relay_received_at'] = local(answer['answeredAt']).strftime('%Y-%m-%d %H:%M')
+        inbox.append(item)
     press = None if hush else greeting_offer(state, [])
     if press:
         press = {k: press[k] for k in ('requestId', 'minutesAgo')}
@@ -510,8 +521,18 @@ def companion_turn(ref, seen, rows, journal, facts, bond, where, timezone, outco
         return ' '.join(filter(None, (local(row['at']).strftime('%m-%d %H:%M'), row['text'],
                                      '['+'/'.join(row['choices'])+']' if row.get('choices') else '',
                                      '(prepared)' if row.get('prepared') else '', outcome(row))))
-    pending = {r['id'] for r in results}
-    history = [line(r) for r in rows[-12:] if r.get('id') not in pending]
+    recent = [r for r in rows[-12:] if r.get('id') not in pending]
+    # A busy evening can crowd out the one thing the wearer chose. Keep it in
+    # chronological order for one more local day, never as a new request.
+    if len(rows) > 12 and not any(r.get('answer') for r in recent):
+        # Use the relay's original order even for two questions in the same
+        # second. A late delivery cannot make an older choice more recent.
+        awaiting = {r['id'] for r in results if r.get('answer')}
+        choice = next((r for r in reversed(rows) if r.get('answer') or r.get('id') in awaiting), None)
+        if (choice and choice.get('id') not in pending and awaiting <= sent.keys()
+                and choice['at'] <= now and local(choice['at']).date() >= clock.date() - timedelta(days=1)):
+            recent = [choice] + recent[-11:]
+    history = [line(r) for r in recent]
     notes = dict(summary=summary, today=[line(r) for r in today if not r.get('summary')][-12:], jokes=bond.get('jokes', []))
     # Keep whole facts, newest first in the budget. Never truncate answers.
     while sum(map(len, notes['today'])) > 1350:
