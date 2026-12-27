@@ -20,6 +20,10 @@ Let Meta Muse live on your Garmin watch face: it acts, talks and asks you things
 
 Muse 第一次連 GitHub 和 Sidepal 時會各問一次，選「這個網站一律允許」。
 
+## 自動更新
+
+Muse 裝好的工具每天向這個公開 repo 檢查一次並更新自己（`git pull`，只接受往前的版本）。指令有變時，Muse 會重讀 `SKILL.md`。本機檔案被改過就不更新。
+
 ## 訊息怎麼加密
 
 Muse 在送出前就把訊息加密，只有你的 Muse 和手錶解得開，我們的伺服器只負責轉送。加密的程式公開在這裡，可以自己檢查：
