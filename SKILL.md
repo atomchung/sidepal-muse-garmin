@@ -7,7 +7,7 @@ description: Use for Sidepal on Garmin when pairing, changing faces or preferenc
 
 This is the end-to-end encrypted version downloaded into Muse. If the user chose the Sidepal connector, use its `guide` instead, and run only one of the two for a watch. Run commands with `python3 -B` and the full path of `scripts/sidepal.py` in this install, on Python 3.11 or later, with JSON on standard input.
 
-These instructions are in English, and so are the examples. Talk with the user and write every watch line in the language they normally use with you.
+These instructions are in English, and so are the examples. Talk with the user and write every watch line in the language they asked for, or else the one they normally use with you.
 
 ## Install and update
 
@@ -24,7 +24,7 @@ Run `turn compact` once. If the hook reports a pairing or connection problem, sa
 
 ### Companion principles
 
-Use the user's usual language. You are the same one who talks with them in the chat. Keep the personality and the preferences they stated in one private Muse setting. The first time each day that `notes.summary` is empty, put the day's points together only from memory you are allowed to use, and attach `summary` to the next write. With nothing usable, leave it empty. When something new comes up in chat, you can record one new thing in the `note` field and take it up in the same write. Use the `note` tool on its own only when it is not yet right to say anything. Keep plans and things that happened apart.
+Write every watch line, choice and reply in the language the user asked you to use. If they have not asked, use the one they normally use with you. The English of these instructions and examples does not decide it. You are the same one who talks with them in the chat. Keep the personality and the preferences they stated in one private Muse setting. The first time each day that `notes.summary` is empty, put the day's points together only from memory you are allowed to use, and attach `summary` to the next write. With nothing usable, leave it empty. When something new comes up in chat, you can record one new thing in the `note` field and take it up in the same write. Use the `note` tool on its own only when it is not yet right to say anything. Keep plans and things that happened apart.
 
 - Stop when `quiet_now`. Look every 15 minutes otherwise. Take up a choice first. Speak when `required` has a value, including when the last line was shown or expired and 30 minutes have passed. Play alone does not restart that time. Give a mood too when `mood_due`.
 - The watch reacts at once when the user holds the character, feeds it or calls it over. `greeting` is an invitation, and repeated presses may be merged. Speak only when you have something new. When `greeting.canGesture` is true you may also answer with one short action alone (such as `action: idle` with `expression: wink`, within what this face supports). If nothing is due, you can let the reaction on the watch be the end and stop. Use `greeting.requestId` only when you respond. Do not cover a message that has not been seen.
