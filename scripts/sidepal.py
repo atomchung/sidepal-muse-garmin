@@ -236,13 +236,13 @@ def dialogue(fields, limits, reply_limit=0, op=None):
 
 
 # The assistant's computer goes to sleep a few minutes after its last use, and the hook sleeps with it. On a day when nobody
-# opens the chat, only the schedule wakes it, every five hours. So whatever it sends also covers the time until then, and
-# whatever it says while awake comes before what it wrote ahead.
+# opens the chat, only the schedule wakes it, once an hour. So whatever it sends also covers the time until then, with room
+# for missed hours, and whatever it says while awake comes before what it wrote ahead.
 CHECK_GAP = 900          # Outside quiet hours the assistant looks at the watch this often.
 MOOD_MARGIN = 600        # The hook wakes the assistant for a mood that is due within this many seconds.
 MOOD_AHEAD = CHECK_GAP + MOOD_MARGIN  # Once awake it replaces one that is due before the next look, which saves a wake-up.
 MOOD_FRESH = 5400        # An assistant that is awake replaces a mood of this age. Longer than MOOD_AHEAD, or it is due again at once.
-MOOD_MINIMUM = 19800     # A required mood lasts until the schedule's next turn. What comes after MOOD_FRESH plays only while the assistant sleeps.
+MOOD_MINIMUM = 19800     # A required mood outlasts a few missed wake-ups of the hourly schedule. What comes after MOOD_FRESH plays only while the assistant sleeps.
 MESSAGE_GAP = 1800       # It speaks again this long after a message that is no longer waiting.
 NEWS_SETTLED = 120       # It goes on from something it noted this long afterwards, so that several notes make one message.
 LATER_LIMIT = 4          # Lines that one message may carry for the time when the assistant sleeps.
@@ -2711,6 +2711,7 @@ def route(args):
     kit = faces.kits[name]
     if op == 'catalog' and not rest:
         catalog = kit.run(op)
+        del catalog['preview']  # That one checks act, say and ask. update_watch checks itself.
         catalog.update(tools=['turn compact','update_watch','history','note','settings','hook'],
                        update_watch=dict(required=['turn_id','requestId'], text=['text','choices','replies','reactions','more','later'],
                                          mood=['vibe','duration','look','hold','action','expression','stages'],
