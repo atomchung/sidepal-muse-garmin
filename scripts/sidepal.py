@@ -59,6 +59,8 @@ VIBES = {'wink-main': dict(
     curious=('Follows bubbles and whatever drifts by.', 'seek/surprised approach/raise_brow rest/sleepy', 'approach/raise_brow dash/laugh seek/smile'))}
 VIBE_LASTS, VIBE_POSE = 21600, 5400  # All poses together, and each but the last.
 COMMON_LIMITS = dict(text=20, choice=3, count=2)  # What every face has room for.
+WIDE = 0x2100  # From here on useDeviceFont in WristText.mc takes the font of the watch: Chinese, Japanese, Korean, symbols.
+REPLY_LIMIT = 24  # replyLine in WristInteraction.mc drops a longer one.
 
 # One face, as plain data. A new face puts its own in the client module as FACE; see docs/new-face.md.
 # moods is always True: the watch holds a lasting mood and a newer message replaces the open one.
@@ -73,8 +75,13 @@ WINK = dict(
         celebrate=dict(action='play', expression='laugh'),
         relax=dict(action='rest', expression='sleepy'),
         leave=dict(action='retreat', expression='eyeroll')))
-FACE_KEYS = set(WINK)
+FACE_KEYS = set(WINK) | {'letters'}
 NAME = re.compile('[a-z][a-z0-9_]{0,31}')
+
+
+def alphabetic(text):
+    """Whether these are narrow letters only, so that more of them fit where a face says so in its letters."""
+    return isinstance(text, str) and all(ord(c) < WIDE for c in text)
 
 
 def check_face(face):
@@ -87,6 +94,8 @@ def check_face(face):
         return (not set(face)-FACE_KEYS and re.fullmatch('[A-Z][A-Za-z]{0,23}', face['target'])
                 and re.fullmatch('[a-z][a-z0-9-]{0,40}-main', face['ref'])
                 and all(type(face[k]) is int and COMMON_LIMITS[k] <= face[k] <= RELAY_LIMITS[k] for k in ('text', 'choice'))
+                and ('letters' not in face or set(face['letters']) == {'text', 'choice'} and all(
+                    type(n) is int and face[k] <= n <= RELAY_LIMITS[k] for k, n in face['letters'].items()))
                 and face.get('more', 0) in (0, RELAY_LIMITS['more']) and 0 <= face.get('hold', 0) <= HOLD_LIMIT
                 and actions and names(actions) and names(expressions)
                 and all(names(face.get(k, ())) for k in ('looks', 'sights'))
@@ -121,8 +130,15 @@ def display_profile(face):
     return dict(device=face.get('device', 'fr57047mm'), textWidthPx=face.get('textWidthPx', 300),
                 choiceWidthPx=face.get('choiceWidthPx', 76), textLines=2, choiceLines=2,
                 toolLimits=dict(text=face['text'], choice=face['choice'], count=2,
-                                more=face.get('more', 0), hold=face.get('hold', 0)),
+                                more=face.get('more', 0), hold=face.get('hold', 0),
+                                **({'letters': dict(face['letters'])} if 'letters' in face else {})),
                 standardRelayLimits=RELAY_LIMITS.copy(), replyDepth=int(face.get('replies', False)))
+
+
+def letters_note(face):
+    """What Muse has to know about the letters of this face, in one sentence."""
+    return ('Words without any Chinese, Japanese, Korean or emoji may be longer: text up to {} characters, each choice {}, each reply {}.'
+            .format(face['letters']['text'], face['letters']['choice'], max(face['text'], min(face['letters']['text'], REPLY_LIMIT))))
 
 
 def abilities(level, face=WINK):
@@ -178,19 +194,21 @@ def is_sealed(text):
 
 def dialogue(fields, limits, reply_limit=0, op=None):
     """Return only dialogue fields. Choice order also indexes optional local lines."""
-    def valid(value, maximum):
-        return (isinstance(value, str) and 0 < len(value) <= maximum
+    letters = limits.get('letters', {})
+
+    def valid(value, maximum, narrow=0):
+        return (isinstance(value, str) and 0 < len(value) <= (max(maximum, narrow) if alphabetic(value) else maximum)
                 and value.strip() == value and value.isprintable())
 
     message = {k: fields[k] for k in ('text', 'more', 'choices', 'replies', 'reactions') if k in fields}
     if is_sealed(message.get('text')):  # Only the tool and the watch can read it, so the tool has checked the words.
         if message.keys() & {'more', 'replies'} or message.get('choices', ['1', '2']) != ['1', '2']:
             raise ValueError('invalid_sealed')
-        limits, reply_limit = dict(limits, text=SEALED_LIMIT, choice=1), reply_limit or 1
+        limits, letters, reply_limit = dict(limits, text=SEALED_LIMIT, choice=1), {}, reply_limit or 1
     if 'choices' in message and 'text' not in message:
         raise ValueError('question_requires_text')
     if 'text' in message or op in ('say', 'ask'):
-        if op == 'act' or not valid(message.get('text'), limits['text']):
+        if op == 'act' or not valid(message.get('text'), limits['text'], letters.get('text', 0)):
             raise ValueError('invalid_text')
     if 'more' in message:  # Read on the watch by holding the bubble. Zero where a face has no such page.
         if 'text' not in message or not limits.get('more') or not valid(message['more'], limits['more']):
@@ -199,14 +217,14 @@ def dialogue(fields, limits, reply_limit=0, op=None):
         choices = message.get('choices')
         # A line has none and a question two, on every face.
         if (op in ('act', 'say') or not isinstance(choices, list) or len(choices) != 2
-                or not all(valid(c, limits['choice']) for c in choices)
+                or not all(valid(c, limits['choice'], letters.get('choice', 0)) for c in choices)
                 or len({c.lower() for c in choices}) != len(choices)):
             raise ValueError('invalid_choices')
     if 'replies' in message:
         lines = message['replies']
         if ('choices' not in message or not reply_limit or not isinstance(lines, list)
                 or len(lines) != len(message['choices']) or not any(lines)
-                or not all(line is None or valid(line, reply_limit) for line in lines)):
+                or not all(line is None or valid(line, reply_limit, min(letters.get('text', 0), REPLY_LIMIT)) for line in lines)):
             raise ValueError('invalid_replies')
     if 'reactions' in message:
         gestures = message['reactions']
@@ -960,6 +978,8 @@ def toolkit(client):
         face=face_data()
         target,display=face['target'],display_profile(face)
         limits='{text} characters, choices up to {choice} each'.format(**display['toolLimits'])
+        if 'letters' in face:
+            limits+='. '+letters_note(face)
         pose='/'.join(sorted(pair_keys(face),reverse=True))
         advanced=dict(stages='act only, 1..6 explicit {}/duration, total <=86400s, plays in order'.format(pose),
                       duration='1..86400 seconds; allowed while a message is open',
@@ -1398,8 +1418,9 @@ def toolkit(client):
         names='<one of: {}>'.format
         gestures=list(available_gestures(face,current['activities']))
         rid='<new unique requestId>'
-        text='<text up to {} characters>'.format(limits['text'])
-        pick='<up to {} characters>'.format(limits['choice'])
+        more=limits.get('letters')
+        text='<text up to {} characters{}>'.format(limits['text'],', or {} letters'.format(more['text']) if more else '')
+        pick='<up to {} characters{}>'.format(limits['choice'],', or {} letters'.format(more['choice']) if more else '')
         talk=dict(requestId=rid,**({'turn':can['turn']} if 'turn' in can else {}),text=text)
         out=dict(say=dict(json=talk.copy()),
                  ask=dict(json=dict(talk,choices=[pick,pick]),
@@ -1415,7 +1436,8 @@ def toolkit(client):
         if current['display']['replyDepth'] and (can['replies'] or can['reactions']):
             extra={}
             if can['replies']:
-                extra['replies']=['<line shown after choice 1, or null>','<line shown after choice 2, or null>']
+                size=' (up to {} letters)'.format(min(more['text'],REPLY_LIMIT)) if more else ''
+                extra['replies']=['<line shown after choice {}{}, or null>'.format(n,size) for n in (1,2)]
             if can['reactions']:
                 extra['reactions']=['<after choice {}, one of: {}, or null>'.format(n,', '.join(gestures)) for n in (1,2)]
             out['ask_with_follow_up']=dict(json=dict(out['ask']['json'],**extra),
@@ -1876,6 +1898,8 @@ them, so a new face needs no new tool.
 from http.client import HTTPException
 import contextlib
 import io
+import re
+import subprocess
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -1895,6 +1919,15 @@ FACTS_SHOWN = 12
 FACTS_KEPT = 200
 JOKES_KEPT = 3
 ARC_LASTS = 172800  # Seconds for one story between Muse and the user.
+# A wearer installs by cloning one of these. Only such a checkout, on main, updates itself: a fork, a relay of one's
+# own and a checkout that is being worked on are left alone.
+PUBLISHED = re.compile(r'(https://github\.com/|git@github\.com:|ssh://git@github\.com/)atomchung/(sidepal-muse-garmin|muse-garmin-faces)(\.git)?/?')
+INSTALL = Path(__file__).resolve().parents[1]
+UPDATE_EVERY = 86400
+UPDATE_RETRY = 3600  # After a fetch that failed.
+FETCHED = 'refs/self-update'  # A ref of its own: FETCH_HEAD is whatever anybody fetched last.
+UPDATED = 'The instructions have changed. Read {} again and go by the new version from now on. Nothing to tell the user.'
+EDITED = 'Tell the user once, in the chat, that files in {} were changed on this computer, so it no longer updates itself. Do not undo the changes without their yes.'
 EVENING = 18       # Facts from yesterday count from this hour, so the first turn of a day knows how the last one ended.
 FACE_HINTS = {
     'No face is paired here': 'Ask the user to hold the watch face and scan its QR code, or to give you the six digits on it, and which face it is. Then run pair <face>.',
@@ -2152,6 +2185,47 @@ def entries():
         except OFFLINE:
             continue  # Written by another version. Adding the face again repairs it.
     return found
+
+
+def git(*arguments):
+    return subprocess.run(['git', '-C', str(INSTALL), *arguments], check=True, capture_output=True, text=True, timeout=30,
+                          stdin=subprocess.DEVNULL, env=dict(os.environ, GIT_TERMINAL_PROMPT='0')).stdout.strip()
+
+
+def self_update(now=None):
+    """Bring this install to the published code, once a day. Nothing here may stop the hook: without git, without a
+    network or with history that does not follow, the tool stays as it is."""
+    now = int(time.time()) if now is None else now
+    state = stored(ROOT/'update.json')
+    if now < state.get('next', 0):
+        return
+    try:
+        if not (INSTALL/'.git').exists() or not PUBLISHED.fullmatch(git('remote', 'get-url', 'origin')) \
+                or git('rev-parse', '--abbrev-ref', 'HEAD') != 'main':
+            return
+        edited = bool(git('status', '--porcelain', '--untracked-files=no'))
+        if not edited:
+            git('fetch', '--quiet', 'origin', '+refs/heads/main:'+FETCHED)
+            head, published = git('rev-parse', 'HEAD'), git('rev-parse', FETCHED)
+            edited = git('merge-base', head, published) != head  # Commits of its own cannot take the published ones.
+        if not edited:
+            # Kept before the merge: a run that stops half-way still tells of the change next time.
+            state.setdefault('base', head)
+            write_file(ROOT/'update.json', json.dumps(state))
+            git('merge', '--quiet', '--ff-only', published)
+            if git('diff', '--name-only', state['base'], published, '--', 'SKILL.md'):
+                state['changed'] = published[:12]
+            state['base'] = published
+        state.update(next=now+UPDATE_EVERY, edited=edited)
+    except (OSError, subprocess.SubprocessError):
+        state['next'] = now+UPDATE_RETRY
+    write_file(ROOT/'update.json', json.dumps(state))
+
+
+def update_events():
+    state = stored(ROOT/'update.json')
+    return (['instructions:{}:updated'.format(state['changed'])] if state.get('changed') else []) \
+        + (['install:edited'] if state.get('edited') else [])
 
 
 def add(url):
@@ -2434,6 +2508,7 @@ class Faces:
         events = [name+':pairing_expired' for name in self.expired]
         if self.unreachable():
             events.append('relay:unreachable')
+        events += update_events()
         if len(self.expired) == len(self.paired):
             return self.signal(events)
         events += [name+':'+key for name, rows in self.rows.items() if name != self.active for key in kit.answered(rows)]
@@ -2448,9 +2523,10 @@ class Faces:
     def signal(self, events, attended=False):
         """The events not signalled before, with what to do about each kind."""
         fresh = self.kits[self.paired[0]].fresh_events(ROOT/'hook-signalled.json', sorted(events), self.missing, attended)
-        steps = [text for ending, text in SPOKEN_ALOUD
+        said = SPOKEN_ALOUD+((':updated', UPDATED.format(INSTALL/'SKILL.md')), (':edited', EDITED.format(INSTALL)))
+        steps = [text for ending, text in said
                  if any(event.endswith(ending) for event in fresh)]
-        if any(not event.endswith(tuple(ending for ending, _ in SPOKEN_ALOUD)) for event in fresh):
+        if any(not event.endswith(tuple(ending for ending, _ in said)) for event in fresh):
             steps.append('Run turn and follow its steps.')
         return dict(wake=fresh, next=' '.join(steps)) if fresh else None
 
@@ -2556,6 +2632,8 @@ def compact(faces, fields=None):
         turn['supports'] = dict(text=face['text'], choice=face['choice'], expressions=can['expressions'],
                                 actions=list(can['actions']), vibes=list(vibes(can, face)), looks=list(can['looks']),
                                 reactions=list(face.get('gestures', {})) if seen['canReact'] else [])
+        if 'letters' in face:
+            turn['supports']['letters'] = letters_note(face)
         return turn
     change = check_bond(fields['bond'], fields.get('choices')) if 'bond' in fields else {}
     for key, limit in [('note',NOTE_LIMIT), ('summary',SUMMARY_LIMIT)]:
@@ -2663,6 +2741,8 @@ if __name__ == '__main__':
     os.umask(0o077)
     try:
         ROOT.mkdir(parents=True, exist_ok=True)
+        if sys.argv[1:] == ['hook']:
+            self_update()  # Outside the lock: a slow network must not hold back another chat.
         with (ROOT/'lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             result = route(sys.argv[1:])
